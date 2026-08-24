@@ -11,7 +11,7 @@
 #include <windows.h>
 #endif
 
-// Очищення тексту від пробілів та лапок на початку й у кінці
+// Обрізання зайвих пробілів та спецсимволів
 std::string trim(const std::string& str) {
     size_t first = str.find_first_not_of(" \t\n\r\"'");
     if (first == std::string::npos) return "";
@@ -19,13 +19,13 @@ std::string trim(const std::string& str) {
     return str.substr(first, (last - first + 1));
 }
 
-// Переведення рядка у нижній регістр
+// Переведення у нижній регістр
 std::string toLower(std::string str) {
     std::transform(str.begin(), str.end(), str.begin(), ::tolower);
     return str;
 }
 
-// Декодування \uXXXX та службових символів JSON від Telegram
+// Декодування \uXXXX
 std::string decodeUnicode(const std::string& input) {
     std::string result;
     size_t len = input.length();
@@ -152,27 +152,6 @@ void sendMessage(const std::string& token, const std::string& chatId, const std:
     system(cmd.c_str());
 }
 
-long long getInitialOffset(const std::string& token) {
-    std::string fetchCmd = "curl -s \"https://api.telegram.org/bot" + token +
-                           "/getUpdates?offset=-1\" > last_msg.json";
-    system(fetchCmd.c_str());
-
-    std::ifstream file("last_msg.json");
-    if (file.is_open()) {
-        std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-        file.close();
-        std::string lastId = extractJsonValue(content, "update_id");
-        if (!lastId.empty() && lastId != "0") {
-            try {
-                return std::stoll(lastId) + 1;
-            } catch (...) {
-                return 0;
-            }
-        }
-    }
-    return 0;
-}
-
 int main() {
 #ifdef _WIN32
     SetConsoleOutputCP(65001);
@@ -180,7 +159,7 @@ int main() {
 #endif
 
     std::string token = "8659591310:AAFNEhSicRI8NXMVDSzqLMPGOF09ybdk7io";
-    long long currentOffset = getInitialOffset(token);
+    long long currentOffset = 0;
 
     std::cout << "=== Бот Живчик повністю готовий! ===" << std::endl;
 
@@ -201,7 +180,7 @@ int main() {
                     long long updateId = std::stoll(currentUpdateIdStr);
 
                     if (updateId >= currentOffset) {
-                        currentOffset = updateId + 1;
+                        currentOffset = updateId + 1; // Просуваємо offset, щоб не було дублювання
 
                         std::string rawMsgText = extractJsonValue(content, "text");
                         std::string chatId = extractChatId(content);
@@ -212,13 +191,24 @@ int main() {
 
                         std::cout << "Отримано від [" << userName << "]: [" << cleanText << "]" << std::endl;
 
-                        // Гнучка перевірка команд
-                        bool isCommands = (cleanText == "команди") || (cleanText.find("/help") == 0) || (cleanText == "help");
-                        bool isSchedule = (cleanText == "розклад") || (cleanText.find("/schedule") == 0);
-                        bool isMorning  = (cleanText == "добрий ранок") || (cleanText == "ранок");
-                        bool isIntro    = (cleanText == "представся") || (cleanText == "хто ти");
-                        bool isSlava    = (cleanText == "слава україні");
-                        bool isGreeting = (cleanText == "привіт") || (cleanText == "живчик") || (cleanText.find("/start") == 0);
+                        // Гнучкий пошук команд у тексті
+                        bool isCommands = (cleanText.find("команди") != std::string::npos) ||
+                                          (cleanText.find("/help") != std::string::npos) ||
+                                          (cleanText == "help");
+
+                        bool isSchedule = (cleanText.find("розклад") != std::string::npos) ||
+                                          (cleanText.find("/schedule") != std::string::npos);
+
+                        bool isMorning  = (cleanText.find("ранок") != std::string::npos);
+
+                        bool isIntro    = (cleanText.find("представ") != std::string::npos) ||
+                                          (cleanText.find("хто ти") != std::string::npos);
+
+                        bool isSlava    = (cleanText.find("слава") != std::string::npos);
+
+                        bool isGreeting = (cleanText.find("привіт") != std::string::npos) ||
+                                          (cleanText.find("живчик") != std::string::npos) ||
+                                          (cleanText.find("/start") != std::string::npos);
 
                         if (isCommands) {
                             std::string helpMsg =

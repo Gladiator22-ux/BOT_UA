@@ -5,13 +5,25 @@
 #include <thread>
 #include <chrono>
 
-// Конвертація Wide String у чистий UTF-8 для Telegram
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <codecvt>
+#include <locale>
+#endif
+
+// Кросплатформовий конвертер Wide String у UTF-8
 std::string wstringToUtf8(const std::wstring& wstr) {
     if (wstr.empty()) return "";
+#ifdef _WIN32
     int size_needed = WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), NULL, 0, NULL, NULL);
     std::string strTo(size_needed, 0);
     WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), &strTo[0], size_needed, NULL, NULL);
     return strTo;
+#else
+    std::wstring_convert<std::codecvt_utf8<wchar_t>> converter;
+    return converter.to_bytes(wstr);
+#endif
 }
 
 // Декодування \uXXXX із JSON від Telegram
@@ -104,9 +116,15 @@ void sendMessageW(const std::string& token, const std::string& chatId, const std
         out.close();
     }
 
+#ifdef _WIN32
+    std::string nullDev = "nul";
+#else
+    std::string nullDev = "/dev/null";
+#endif
+
     std::string cmd = "curl -s -X POST \"https://api.telegram.org/bot" + token +
                       "/sendMessage\" -F \"chat_id=" + chatId +
-                      "\" -F \"text=<send_msg.txt\" > nul";
+                      "\" -F \"text=<send_msg.txt\" > " + nullDev;
     system(cmd.c_str());
 }
 
@@ -125,6 +143,10 @@ std::string getLatestUpdateId(const std::string& token) {
 }
 
 int main() {
+#ifdef _WIN32
+    SetConsoleOutputCP(65001);
+    SetConsoleCP(65001);
+#endif
 
     std::string token = "8659591310:AAGHNgi7ON3fsAxg6DJBBE6lTRM3QuyHXEM";
     std::string lastUpdateId = getLatestUpdateId(token);

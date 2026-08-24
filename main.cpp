@@ -137,7 +137,7 @@ void sendMessage(const std::string& token, const std::string& chatId, const std:
     system(cmd.c_str());
 }
 
-std::string getLatestUpdateId(const std::string& token) {
+long long getInitialOffset(const std::string& token) {
     std::string fetchCmd = "curl -s \"https://api.telegram.org/bot" + token +
                            "/getUpdates?offset=-1\" > last_msg.json";
     system(fetchCmd.c_str());
@@ -146,9 +146,12 @@ std::string getLatestUpdateId(const std::string& token) {
     if (file.is_open()) {
         std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
         file.close();
-        return extractJsonValue(content, "update_id");
+        std::string lastId = extractJsonValue(content, "update_id");
+        if (!lastId.empty() && lastId != "0") {
+            return std::stoll(lastId) + 1; // Пропускаємо вже оброблені раніше повідомлення
+        }
     }
-    return "0";
+    return 0;
 }
 
 int main() {
@@ -158,13 +161,13 @@ int main() {
 #endif
 
     std::string token = "8659591310:AAFNEhSicRI8NXMVDSzqLMPGOF09ybdk7io";
-    std::string lastUpdateId = getLatestUpdateId(token);
+    long long currentOffset = getInitialOffset(token);
 
     std::cout << "=== Бот Живчик повністю готовий! ===" << std::endl;
 
     while (true) {
         std::string fetchCmd = "curl -s \"https://api.telegram.org/bot" + token +
-                               "/getUpdates?offset=-1\" > last_msg.json";
+                               "/getUpdates?offset=" + std::to_string(currentOffset) + "&timeout=5\" > last_msg.json";
         system(fetchCmd.c_str());
 
         std::ifstream file("last_msg.json");
@@ -172,73 +175,80 @@ int main() {
             std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
             file.close();
 
-            std::string currentUpdateId = extractJsonValue(content, "update_id");
+            std::string currentUpdateIdStr = extractJsonValue(content, "update_id");
 
-            if (!currentUpdateId.empty() && currentUpdateId != lastUpdateId && currentUpdateId != "0") {
-                lastUpdateId = currentUpdateId;
+            if (!currentUpdateIdStr.empty() && currentUpdateIdStr != "0") {
+                long long updateId = std::stoll(currentUpdateIdStr);
 
-                std::string rawMsgText = extractJsonValue(content, "text");
-                std::string chatId = extractChatId(content);
-                std::string userName = extractUserName(content);
+                if (updateId >= currentOffset) {
+                    currentOffset = updateId + 1; // Фіксуємо обробку і знімаємо повідомлення з черги Telegram
 
-                std::string msgText = decodeUnicode(rawMsgText);
+                    std::string rawMsgText = extractJsonValue(content, "text");
+                    std::string chatId = extractChatId(content);
+                    std::string userName = extractUserName(content);
 
-                std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
+                    std::string msgText = decodeUnicode(rawMsgText);
 
-                bool isCommands = (msgText.find("команди") != std::string::npos) ||
-                                  (msgText.find("Команди") != std::string::npos) ||
-                                  (msgText.find("/help") != std::string::npos) ||
-                                  (msgText.find("help") != std::string::npos);
+                    std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
 
-                bool isSchedule = (msgText.find("розклад") != std::string::npos) ||
-                                  (msgText.find("Розклад") != std::string::npos) ||
-                                  (msgText.find("/schedule") != std::string::npos);
+                    bool isCommands = (msgText.find("команди") != std::string::npos) ||
+                                      (msgText.find("Команди") != std::string::npos) ||
+                                      (msgText.find("/help") != std::string::npos) ||
+                                      (msgText.find("help") != std::string::npos);
 
-                bool isMorning = (msgText.find("ранок") != std::string::npos) ||
-                                 (msgText.find("Ранок") != std::string::npos);
+                    bool isSchedule = (msgText.find("розклад") != std::string::npos) ||
+                                      (msgText.find("Розклад") != std::string::npos) ||
+                                      (msgText.find("/schedule") != std::string::npos);
 
-                bool isIntro = (msgText.find("представ") != std::string::npos) ||
-                               (msgText.find("Представ") != std::string::npos);
+                    bool isMorning = (msgText.find("ранок") != std::string::npos) ||
+                                     (msgText.find("Ранок") != std::string::npos);
 
-                bool isSlava = (msgText.find("Слава") != std::string::npos) ||
-                               (msgText.find("слава") != std::string::npos);
+                    bool isIntro = (msgText.find("представ") != std::string::npos) ||
+                                   (msgText.find("Представ") != std::string::npos);
 
-                bool isGreeting = (msgText.find("Живчик") != std::string::npos) ||
-                                  (msgText.find("живчик") != std::string::npos) ||
-                                  (msgText.find("Привіт") != std::string::npos) ||
-                                  (msgText.find("привіт") != std::string::npos) ||
-                                  (msgText.find("/start") != std::string::npos);
+                    bool isSlava = (msgText.find("Слава") != std::string::npos) ||
+                                   (msgText.find("слава") != std::string::npos);
 
-                if (isCommands) {
-                    std::string helpMsg =
-                        "Я можу виконувати такі команди:\n\n"
-                        "1. 🌅 Добрий ранок — бот вітається у відповідь\n"
-                        "2. 🤖 Представся — бот розповідає про себе\n"
-                        "3. 🇺🇦 Слава Україні — бот відповідає: \"Героям Слава!\"\n"
-                        "4. 📱 Розклад — бот надсилає посилання на розклад ПНУ\n"
-                        "5. 📜 Команди — показує цей список";
-                    sendMessage(token, chatId, helpMsg);
-                }
-                else if (isSchedule) {
-                    sendMessage(token, chatId, "📱 Розклад занять: https://asu-srv.pnu.edu.ua/cgi-bin/timetable.cgi?n=700");
-                }
-                else if (isMorning) {
-                    sendMessage(token, chatId, "Добрий ранок! Бажаю вдалого дня!");
-                }
-                else if (isIntro) {
-                    sendMessage(token, chatId, "Привіт! Я ваш телеграм-бот, створений на C++!");
-                }
-                else if (isSlava) {
-                    sendMessage(token, chatId, "Героям Слава!");
-                }
-                else if (isGreeting) {
-                    sendMessage(token, chatId, "Привіт! 👋");
+                    bool isGreeting = (msgText.find("Живчик") != std::string::npos) ||
+                                      (msgText.find("живчик") != std::string::npos) ||
+                                      (msgText.find("Привіт") != std::string::npos) ||
+                                      (msgText.find("привіт") != std::string::npos) ||
+                                      (msgText.find("/start") != std::string::npos);
+
+                    if (isCommands) {
+                        std::string helpMsg =
+                            "Я можу виконувати такі команди:\n\n"
+                            "1. 🌅 Добрий ранок — бот вітається у відповідь\n"
+                            "2. 🤖 Представся — бот розповідає про себе\n"
+                            "3. 🇺🇦 Слава Україні — бот відповідає: \"Героям Слава!\"\n"
+                            "4. 📱 Розклад — бот надсилає посилання на розклад ПНУ\n"
+                            "5. 📜 Команди — показує цей список";
+                        sendMessage(token, chatId, helpMsg);
+                    }
+                    else if (isSchedule) {
+                        sendMessage(token, chatId, "📱 Розклад занять: https://asu-srv.pnu.edu.ua/cgi-bin/timetable.cgi?n=700");
+                    }
+                    else if (isMorning) {
+                        sendMessage(token, chatId, "Добрий ранок! Бажаю вдалого дня!");
+                    }
+                    else if (isIntro) {
+                        sendMessage(token, chatId, "Привіт! Я ваш телеграм-бот, створений на C++!");
+                    }
+                    else if (isSlava) {
+                        sendMessage(token, chatId, "Героям Слава!");
+                    }
+                    else if (isGreeting) {
+                        sendMessage(token, chatId, "Привіт! 👋");
+                    }
                 }
             }
         }
 
         std::this_thread::sleep_for(std::chrono::milliseconds(1000));
     }
+
+    return 0;
+}
 
     return 0;
 }

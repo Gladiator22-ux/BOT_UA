@@ -7,26 +7,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#else
-#include <codecvt>
-#include <locale>
 #endif
 
-// Кросплатформовий конвертер Wide String у UTF-8
-std::string wstringToUtf8(const std::wstring& wstr) {
-    if (wstr.empty()) return "";
-#ifdef _WIN32
-    int size_needed = WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), NULL, 0, NULL, NULL);
-    std::string strTo(size_needed, 0);
-    WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), &strTo[0], size_needed, NULL, NULL);
-    return strTo;
-#else
-    std::wstring_convert<std::codecvt_utf8<wchar_t>> converter;
-    return converter.to_bytes(wstr);
-#endif
-}
-
-// Повноцінне декодування JSON-стрічки та \uXXXX
+// Декодування \uXXXX та службових символів JSON від Telegram
 std::string decodeUnicode(const std::string& input) {
     std::string result;
     size_t len = input.length();
@@ -132,15 +115,13 @@ std::string extractUserName(const std::string& json) {
     return "Друже";
 }
 
-// Надсилання тексту у форматі UTF-8
-void sendMessageW(const std::string& token, const std::string& chatId, const std::wstring& text) {
+// Надсилання тексту у форматі UTF-8 через тимчасовий файл
+void sendMessage(const std::string& token, const std::string& chatId, const std::string& text) {
     if (chatId.empty()) return;
-
-    std::string utf8Text = wstringToUtf8(text);
 
     std::ofstream out("send_msg.txt", std::ios::binary);
     if (out.is_open()) {
-        out << utf8Text;
+        out << text;
         out.close();
     }
 
@@ -229,29 +210,29 @@ int main() {
                                   (msgText.find("/start") != std::string::npos);
 
                 if (isCommands) {
-                    std::wstring helpMsg =
-                        L"Я можу виконувати такі команди:\n\n"
-                        L"1. 🌅 Добрий ранок \x2014 бот вітається у відповідь\n"
-                        L"2. 🤖 Представся \x2014 бот розповідає про себе\n"
-                        L"3. 🇺🇦 Слава Україні \x2014 бот відповідає: \x201CГероям Слава!\x201D\n"
-                        L"4. 📱 Розклад \x2014 бот надсилає посилання на розклад ПНУ\n"
-                        L"5. 📜 Команди \x2014 показує цей список";
-                    sendMessageW(token, chatId, helpMsg);
+                    std::string helpMsg =
+                        "Я можу виконувати такі команди:\n\n"
+                        "1. 🌅 Добрий ранок — бот вітається у відповідь\n"
+                        "2. 🤖 Представся — бот розповідає про себе\n"
+                        "3. 🇺🇦 Слава Україні — бот відповідає: \"Героям Слава!\"\n"
+                        "4. 📱 Розклад — бот надсилає посилання на розклад ПНУ\n"
+                        "5. 📜 Команди — показує цей список";
+                    sendMessage(token, chatId, helpMsg);
                 }
                 else if (isSchedule) {
-                    sendMessageW(token, chatId, L"📱 Розклад занять: https://asu-srv.pnu.edu.ua/cgi-bin/timetable.cgi?n=700");
+                    sendMessage(token, chatId, "📱 Розклад занять: https://asu-srv.pnu.edu.ua/cgi-bin/timetable.cgi?n=700");
                 }
                 else if (isMorning) {
-                    sendMessageW(token, chatId, L"Добрий ранок! Бажаю вдалого дня!");
+                    sendMessage(token, chatId, "Добрий ранок! Бажаю вдалого дня!");
                 }
                 else if (isIntro) {
-                    sendMessageW(token, chatId, L"Привіт! Я ваш телеграм-бот, створений на C++!");
+                    sendMessage(token, chatId, "Привіт! Я ваш телеграм-бот, створений на C++!");
                 }
                 else if (isSlava) {
-                    sendMessageW(token, chatId, L"Героям Слава!");
+                    sendMessage(token, chatId, "Героям Слава!");
                 }
                 else if (isGreeting) {
-                    sendMessageW(token, chatId, L"Привіт! 👋");
+                    sendMessage(token, chatId, "Привіт! 👋");
                 }
             }
         }
@@ -259,7 +240,5 @@ int main() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1000));
     }
 
-    return 0;
-}
     return 0;
 }

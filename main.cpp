@@ -11,6 +11,12 @@
 #include <windows.h>
 #endif
 
+// Переведення рядка у нижній регістр для зручної перевірки
+std::string toLower(std::string str) {
+    std::transform(str.begin(), str.end(), str.begin(), ::tolower);
+    return str;
+}
+
 // Декодування \uXXXX та службових символів JSON від Telegram
 std::string decodeUnicode(const std::string& input) {
     std::string result;
@@ -165,7 +171,7 @@ int main() {
     SetConsoleCP(65001);
 #endif
 
-    std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
+    std::string token = "8659591310:AAFNEhSicRI8NXMVDSzqLMPGOF09ybdk7io";
     long long currentOffset = getInitialOffset(token);
 
     std::cout << "=== Бот Живчик повністю готовий! ===" << std::endl;
@@ -194,32 +200,17 @@ int main() {
                         std::string userName = extractUserName(content);
 
                         std::string msgText = decodeUnicode(rawMsgText);
+                        std::string cleanText = toLower(msgText);
 
                         std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
 
-                        bool isCommands = (msgText.find("команди") != std::string::npos) ||
-                                          (msgText.find("Команди") != std::string::npos) ||
-                                          (msgText.find("/help") != std::string::npos) ||
-                                          (msgText.find("help") != std::string::npos);
-
-                        bool isSchedule = (msgText.find("розклад") != std::string::npos) ||
-                                          (msgText.find("Розклад") != std::string::npos) ||
-                                          (msgText.find("/schedule") != std::string::npos);
-
-                        bool isMorning = (msgText.find("ранок") != std::string::npos) ||
-                                         (msgText.find("Ранок") != std::string::npos);
-
-                        bool isIntro = (msgText.find("представ") != std::string::npos) ||
-                                       (msgText.find("Представ") != std::string::npos);
-
-                        bool isSlava = (msgText.find("Слава") != std::string::npos) ||
-                                       (msgText.find("слава") != std::string::npos);
-
-                        bool isGreeting = (msgText.find("Живчик") != std::string::npos) ||
-                                          (msgText.find("живчик") != std::string::npos) ||
-                                          (msgText.find("Привіт") != std::string::npos) ||
-                                          (msgText.find("привіт") != std::string::npos) ||
-                                          (msgText.find("/start") != std::string::npos);
+                        // Чітке зіставлення команд
+                        bool isCommands = (cleanText == "команди") || (cleanText == "/help") || (cleanText == "help");
+                        bool isSchedule = (cleanText == "розклад") || (cleanText == "/schedule");
+                        bool isMorning  = (cleanText == "добрий ранок") || (cleanText == "ранок");
+                        bool isIntro    = (cleanText == "представся") || (cleanText == "хто ти");
+                        bool isSlava    = (cleanText == "слава україні");
+                        bool isGreeting = (cleanText == "привіт") || (cleanText == "живчик") || (cleanText == "/start");
 
                         if (isCommands) {
                             std::string helpMsg =

@@ -11,7 +11,15 @@
 #include <windows.h>
 #endif
 
-// Переведення рядка у нижній регістр для зручної перевірки
+// Очищення тексту від пробілів та лапок на початку й у кінці
+std::string trim(const std::string& str) {
+    size_t first = str.find_first_not_of(" \t\n\r\"'");
+    if (first == std::string::npos) return "";
+    size_t last = str.find_last_not_of(" \t\n\r\"'");
+    return str.substr(first, (last - first + 1));
+}
+
+// Переведення рядка у нижній регістр
 std::string toLower(std::string str) {
     std::transform(str.begin(), str.end(), str.begin(), ::tolower);
     return str;
@@ -200,17 +208,17 @@ int main() {
                         std::string userName = extractUserName(content);
 
                         std::string msgText = decodeUnicode(rawMsgText);
-                        std::string cleanText = toLower(msgText);
+                        std::string cleanText = toLower(trim(msgText));
 
-                        std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
+                        std::cout << "Отримано від [" << userName << "]: [" << cleanText << "]" << std::endl;
 
-                        // Чітке зіставлення команд
-                        bool isCommands = (cleanText == "команди") || (cleanText == "/help") || (cleanText == "help");
-                        bool isSchedule = (cleanText == "розклад") || (cleanText == "/schedule");
+                        // Гнучка перевірка команд
+                        bool isCommands = (cleanText == "команди") || (cleanText.find("/help") == 0) || (cleanText == "help");
+                        bool isSchedule = (cleanText == "розклад") || (cleanText.find("/schedule") == 0);
                         bool isMorning  = (cleanText == "добрий ранок") || (cleanText == "ранок");
                         bool isIntro    = (cleanText == "представся") || (cleanText == "хто ти");
                         bool isSlava    = (cleanText == "слава україні");
-                        bool isGreeting = (cleanText == "привіт") || (cleanText == "живчик") || (cleanText == "/start");
+                        bool isGreeting = (cleanText == "привіт") || (cleanText == "живчик") || (cleanText.find("/start") == 0);
 
                         if (isCommands) {
                             std::string helpMsg =

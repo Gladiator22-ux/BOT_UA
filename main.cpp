@@ -136,7 +136,7 @@ int main() {
     SetConsoleCP(65001);
 #endif
 
-    std::string token = "8659591310:AAFNEhSicRI8NXMVDSzqLMPGOF09ybdk7io";
+    std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
     long long currentOffset = 0;
 
     std::cout << "=== Бот Живчик успішно запущено! ===" << std::endl;

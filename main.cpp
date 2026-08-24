@@ -205,12 +205,12 @@ int main() {
                         std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
 
                         // Чітке зіставлення команд
-                        bool isCommands = (cleanText == "команди") || (cleanText == "/help") || (cleanText == "help");
-                        bool isSchedule = (cleanText == "розклад") || (cleanText == "/schedule");
-                        bool isMorning  = (cleanText == "добрий ранок") || (cleanText == "ранок");
-                        bool isIntro    = (cleanText == "представся") || (cleanText == "хто ти");
-                        bool isSlava    = (cleanText == "слава україні");
-                        bool isGreeting = (cleanText == "привіт") || (cleanText == "живчик") || (cleanText == "/start");
+                        bool isCommands = (cleanText == "Команди") || (cleanText == "/help");
+                        bool isSchedule = (cleanText == "Розклад") || (cleanText == "/schedule") || (cleanText == "Розклад ");
+                        bool isMorning  = (cleanText == "Добрий ранок") || (cleanText == "Добрий ранок ");
+                        bool isIntro    = (cleanText == "Представся") || (cleanText == "Хто ти");
+                        bool isSlava    = (cleanText == "Слава Україні");
+                        bool isGreeting = (cleanText == "Привіт Живчик") || (cleanText == "Привіт Живчик");
 
                         if (isCommands) {
                             std::string helpMsg =

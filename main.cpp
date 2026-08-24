@@ -4,7 +4,6 @@
 #include <cstdlib>
 #include <thread>
 #include <chrono>
-#include <windows.h>
 
 // Конвертація Wide String у чистий UTF-8 для Telegram
 std::string wstringToUtf8(const std::wstring& wstr) {
@@ -126,8 +125,6 @@ std::string getLatestUpdateId(const std::string& token) {
 }
 
 int main() {
-    SetConsoleOutputCP(65001);
-    SetConsoleCP(65001);
 
     std::string token = "8659591310:AAGHNgi7ON3fsAxg6DJBBE6lTRM3QuyHXEM";
     std::string lastUpdateId = getLatestUpdateId(token);

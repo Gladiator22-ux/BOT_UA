@@ -26,39 +26,55 @@ std::string wstringToUtf8(const std::wstring& wstr) {
 #endif
 }
 
-// Декодування \uXXXX із JSON від Telegram
+// Повноцінне декодування JSON-стрічки та \uXXXX
 std::string decodeUnicode(const std::string& input) {
     std::string result;
     size_t len = input.length();
 
     for (size_t i = 0; i < len; ++i) {
-        if (input[i] == '\\' && i + 5 < len && input[i + 1] == 'u') {
-            unsigned int high = (unsigned int)std::stoul(input.substr(i + 2, 4), nullptr, 16);
+        if (input[i] == '\\' && i + 1 < len) {
+            if (input[i + 1] == 'u' && i + 5 < len) {
+                unsigned int high = (unsigned int)std::stoul(input.substr(i + 2, 4), nullptr, 16);
 
-            if (high >= 0xD800 && high <= 0xDBFF && i + 11 < len && input[i + 6] == '\\' && input[i + 7] == 'u') {
-                unsigned int low = (unsigned int)std::stoul(input.substr(i + 8, 4), nullptr, 16);
-                if (low >= 0xDC00 && low <= 0xDFFF) {
-                    unsigned int codepoint = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
-                    result += (char)(0xF0 | (codepoint >> 18));
-                    result += (char)(0x80 | ((codepoint >> 12) & 0x3F));
-                    result += (char)(0x80 | ((codepoint >> 6) & 0x3F));
-                    result += (char)(0x80 | (codepoint & 0x3F));
-                    i += 11;
-                    continue;
+                if (high >= 0xD800 && high <= 0xDBFF && i + 11 < len && input[i + 6] == '\\' && input[i + 7] == 'u') {
+                    unsigned int low = (unsigned int)std::stoul(input.substr(i + 8, 4), nullptr, 16);
+                    if (low >= 0xDC00 && low <= 0xDFFF) {
+                        unsigned int codepoint = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
+                        result += (char)(0xF0 | (codepoint >> 18));
+                        result += (char)(0x80 | ((codepoint >> 12) & 0x3F));
+                        result += (char)(0x80 | ((codepoint >> 6) & 0x3F));
+                        result += (char)(0x80 | (codepoint & 0x3F));
+                        i += 11;
+                        continue;
+                    }
                 }
-            }
 
-            if (high <= 0x7F) {
-                result += (char)high;
-            } else if (high <= 0x7FF) {
-                result += (char)(0xC0 | (high >> 6));
-                result += (char)(0x80 | (high & 0x3F));
+                if (high <= 0x7F) {
+                    result += (char)high;
+                } else if (high <= 0x7FF) {
+                    result += (char)(0xC0 | (high >> 6));
+                    result += (char)(0x80 | (high & 0x3F));
+                } else {
+                    result += (char)(0xE0 | (high >> 12));
+                    result += (char)(0x80 | ((high >> 6) & 0x3F));
+                    result += (char)(0x80 | (high & 0x3F));
+                }
+                i += 5;
+            } else if (input[i + 1] == 'n') {
+                result += '\n';
+                i += 1;
+            } else if (input[i + 1] == 'r') {
+                result += '\r';
+                i += 1;
+            } else if (input[i + 1] == 't') {
+                result += '\t';
+                i += 1;
+            } else if (input[i + 1] == '"' || input[i + 1] == '\\' || input[i + 1] == '/') {
+                result += input[i + 1];
+                i += 1;
             } else {
-                result += (char)(0xE0 | (high >> 12));
-                result += (char)(0x80 | ((high >> 6) & 0x3F));
-                result += (char)(0x80 | (high & 0x3F));
+                result += input[i];
             }
-            i += 5;
         } else {
             result += input[i];
         }
@@ -75,9 +91,21 @@ std::string extractJsonValue(const std::string& json, const std::string& key) {
         startPos++;
     }
 
-    size_t endPos = json.find_first_of("\",}", startPos);
-    if (endPos == std::string::npos) return "";
+    size_t endPos = startPos;
+    bool escaped = false;
+    while (endPos < json.length()) {
+        if (json[endPos] == '\\' && !escaped) {
+            escaped = true;
+        } else {
+            if ((json[endPos] == '"' || json[endPos] == ',' || json[endPos] == '}') && !escaped) {
+                break;
+            }
+            escaped = false;
+        }
+        endPos++;
+    }
 
+    if (endPos == std::string::npos) return "";
     return json.substr(startPos, endPos - startPos);
 }
 
@@ -177,10 +205,13 @@ int main() {
                 std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
 
                 bool isCommands = (msgText.find("команди") != std::string::npos) ||
-                                  (msgText.find("Команди") != std::string::npos);
+                                  (msgText.find("Команди") != std::string::npos) ||
+                                  (msgText.find("/help") != std::string::npos) ||
+                                  (msgText.find("help") != std::string::npos);
 
                 bool isSchedule = (msgText.find("розклад") != std::string::npos) ||
-                                  (msgText.find("Розклад") != std::string::npos);
+                                  (msgText.find("Розклад") != std::string::npos) ||
+                                  (msgText.find("/schedule") != std::string::npos);
 
                 bool isMorning = (msgText.find("ранок") != std::string::npos) ||
                                  (msgText.find("Ранок") != std::string::npos);
@@ -194,20 +225,21 @@ int main() {
                 bool isGreeting = (msgText.find("Живчик") != std::string::npos) ||
                                   (msgText.find("живчик") != std::string::npos) ||
                                   (msgText.find("Привіт") != std::string::npos) ||
-                                  (msgText.find("привіт") != std::string::npos);
+                                  (msgText.find("привіт") != std::string::npos) ||
+                                  (msgText.find("/start") != std::string::npos);
 
                 if (isCommands) {
                     std::wstring helpMsg =
                         L"Я можу виконувати такі команди:\n\n"
-                        L"1. 🌅 Добрий ранок \x2014 бот вітаються у відповідь\n"
-                        L"2. 🤖  Представся \x2014 бот розповідає про себе\n"
-                        L"3.  🇺🇦 Слава Україні \x2014 бот відповідає: \x201CГероям Слава!\x201D\n"
-                        L"4. \xD83D\xDCF5 Розклад \x2014 бот надсилає посилання на розклад КНУ\n"
-                        L"5. \xD83D\xDCDC Команди \x2014 показує цей список";
+                        L"1. 🌅 Добрий ранок \x2014 бот вітається у відповідь\n"
+                        L"2. 🤖 Представся \x2014 бот розповідає про себе\n"
+                        L"3. 🇺🇦 Слава Україні \x2014 бот відповідає: \x201CГероям Слава!\x201D\n"
+                        L"4. 📱 Розклад \x2014 бот надсилає посилання на розклад ПНУ\n"
+                        L"5. 📜 Команди \x2014 показує цей список";
                     sendMessageW(token, chatId, helpMsg);
                 }
                 else if (isSchedule) {
-                    sendMessageW(token, chatId, L"\xD83D\xDCF5 Розклад занять: https://asu-srv.pnu.edu.ua/cgi-bin/timetable.cgi?n=700");
+                    sendMessageW(token, chatId, L"📱 Розклад занять: https://asu-srv.pnu.edu.ua/cgi-bin/timetable.cgi?n=700");
                 }
                 else if (isMorning) {
                     sendMessageW(token, chatId, L"Добрий ранок! Бажаю вдалого дня!");
@@ -219,7 +251,7 @@ int main() {
                     sendMessageW(token, chatId, L"Героям Слава!");
                 }
                 else if (isGreeting) {
-                    sendMessageW(token, chatId, L"Привіт! \xD83D\xDC4B");
+                    sendMessageW(token, chatId, L"Привіт! 👋");
                 }
             }
         }
@@ -227,5 +259,7 @@ int main() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1000));
     }
 
+    return 0;
+}
     return 0;
 }

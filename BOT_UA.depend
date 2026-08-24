@@ -1,0 +1,10 @@
+# depslib dependency file v1.0
+1787498105 source:c:\users\admin\desktop\bot_ua\main.cpp
+	<iostream>
+	<string>
+	<fstream>
+	<cstdlib>
+	<thread>
+	<chrono>
+	<windows.h>
+

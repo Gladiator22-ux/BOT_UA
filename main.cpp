@@ -1,0 +1,212 @@
+#include <iostream>
+#include <string>
+#include <fstream>
+#include <cstdlib>
+#include <thread>
+#include <chrono>
+#include <windows.h>
+
+// Конвертація Wide String у чистий UTF-8 для Telegram
+std::string wstringToUtf8(const std::wstring& wstr) {
+    if (wstr.empty()) return "";
+    int size_needed = WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), NULL, 0, NULL, NULL);
+    std::string strTo(size_needed, 0);
+    WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), &strTo[0], size_needed, NULL, NULL);
+    return strTo;
+}
+
+// Декодування \uXXXX із JSON від Telegram
+std::string decodeUnicode(const std::string& input) {
+    std::string result;
+    size_t len = input.length();
+
+    for (size_t i = 0; i < len; ++i) {
+        if (input[i] == '\\' && i + 5 < len && input[i + 1] == 'u') {
+            unsigned int high = (unsigned int)std::stoul(input.substr(i + 2, 4), nullptr, 16);
+
+            if (high >= 0xD800 && high <= 0xDBFF && i + 11 < len && input[i + 6] == '\\' && input[i + 7] == 'u') {
+                unsigned int low = (unsigned int)std::stoul(input.substr(i + 8, 4), nullptr, 16);
+                if (low >= 0xDC00 && low <= 0xDFFF) {
+                    unsigned int codepoint = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
+                    result += (char)(0xF0 | (codepoint >> 18));
+                    result += (char)(0x80 | ((codepoint >> 12) & 0x3F));
+                    result += (char)(0x80 | ((codepoint >> 6) & 0x3F));
+                    result += (char)(0x80 | (codepoint & 0x3F));
+                    i += 11;
+                    continue;
+                }
+            }
+
+            if (high <= 0x7F) {
+                result += (char)high;
+            } else if (high <= 0x7FF) {
+                result += (char)(0xC0 | (high >> 6));
+                result += (char)(0x80 | (high & 0x3F));
+            } else {
+                result += (char)(0xE0 | (high >> 12));
+                result += (char)(0x80 | ((high >> 6) & 0x3F));
+                result += (char)(0x80 | (high & 0x3F));
+            }
+            i += 5;
+        } else {
+            result += input[i];
+        }
+    }
+    return result;
+}
+
+std::string extractJsonValue(const std::string& json, const std::string& key) {
+    size_t keyPos = json.find("\"" + key + "\":");
+    if (keyPos == std::string::npos) return "";
+
+    size_t startPos = keyPos + key.length() + 3;
+    while (startPos < json.length() && (json[startPos] == ' ' || json[startPos] == '"')) {
+        startPos++;
+    }
+
+    size_t endPos = json.find_first_of("\",}", startPos);
+    if (endPos == std::string::npos) return "";
+
+    return json.substr(startPos, endPos - startPos);
+}
+
+std::string extractChatId(const std::string& json) {
+    size_t chatPos = json.find("\"chat\":");
+    if (chatPos != std::string::npos) {
+        std::string chatBlock = json.substr(chatPos, 200);
+        return extractJsonValue(chatBlock, "id");
+    }
+    return "";
+}
+
+std::string extractUserName(const std::string& json) {
+    size_t fromPos = json.find("\"from\":");
+    if (fromPos != std::string::npos) {
+        std::string fromBlock = json.substr(fromPos, 300);
+
+        std::string fname = extractJsonValue(fromBlock, "first_name");
+        if (!fname.empty()) return decodeUnicode(fname);
+
+        std::string uname = extractJsonValue(fromBlock, "username");
+        if (!uname.empty()) return decodeUnicode(uname);
+    }
+    return "Друже";
+}
+
+// Надсилання тексту у форматі UTF-8
+void sendMessageW(const std::string& token, const std::string& chatId, const std::wstring& text) {
+    if (chatId.empty()) return;
+
+    std::string utf8Text = wstringToUtf8(text);
+
+    std::ofstream out("send_msg.txt", std::ios::binary);
+    if (out.is_open()) {
+        out << utf8Text;
+        out.close();
+    }
+
+    std::string cmd = "curl -s -X POST \"https://api.telegram.org/bot" + token +
+                      "/sendMessage\" -F \"chat_id=" + chatId +
+                      "\" -F \"text=<send_msg.txt\" > nul";
+    system(cmd.c_str());
+}
+
+std::string getLatestUpdateId(const std::string& token) {
+    std::string fetchCmd = "curl -s \"https://api.telegram.org/bot" + token +
+                           "/getUpdates?offset=-1\" > last_msg.json";
+    system(fetchCmd.c_str());
+
+    std::ifstream file("last_msg.json");
+    if (file.is_open()) {
+        std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        file.close();
+        return extractJsonValue(content, "update_id");
+    }
+    return "0";
+}
+
+int main() {
+    SetConsoleOutputCP(65001);
+    SetConsoleCP(65001);
+
+    std::string token = "8659591310:AAGHNgi7ON3fsAxg6DJBBE6lTRM3QuyHXEM";
+    std::string lastUpdateId = getLatestUpdateId(token);
+
+    std::cout << "=== Бот Живчик повністю готовий! ===" << std::endl;
+
+    while (true) {
+        std::string fetchCmd = "curl -s \"https://api.telegram.org/bot" + token +
+                               "/getUpdates?offset=-1\" > last_msg.json";
+        system(fetchCmd.c_str());
+
+        std::ifstream file("last_msg.json");
+        if (file.is_open()) {
+            std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+            file.close();
+
+            std::string currentUpdateId = extractJsonValue(content, "update_id");
+
+            if (!currentUpdateId.empty() && currentUpdateId != lastUpdateId && currentUpdateId != "0") {
+                lastUpdateId = currentUpdateId;
+
+                std::string rawMsgText = extractJsonValue(content, "text");
+                std::string chatId = extractChatId(content);
+                std::string userName = extractUserName(content);
+
+                std::string msgText = decodeUnicode(rawMsgText);
+
+                std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
+
+                bool isCommands = (msgText.find("команди") != std::string::npos) ||
+                                  (msgText.find("Команди") != std::string::npos);
+
+                bool isSchedule = (msgText.find("розклад") != std::string::npos) ||
+                                  (msgText.find("Розклад") != std::string::npos);
+
+                bool isMorning = (msgText.find("ранок") != std::string::npos) ||
+                                 (msgText.find("Ранок") != std::string::npos);
+
+                bool isIntro = (msgText.find("представ") != std::string::npos) ||
+                               (msgText.find("Представ") != std::string::npos);
+
+                bool isSlava = (msgText.find("Слава") != std::string::npos) ||
+                               (msgText.find("слава") != std::string::npos);
+
+                bool isGreeting = (msgText.find("Живчик") != std::string::npos) ||
+                                  (msgText.find("живчик") != std::string::npos) ||
+                                  (msgText.find("Привіт") != std::string::npos) ||
+                                  (msgText.find("привіт") != std::string::npos);
+
+                if (isCommands) {
+                    std::wstring helpMsg =
+                        L"Я можу виконувати такі команди:\n\n"
+                        L"1. 🌅 Добрий ранок \x2014 бот вітаються у відповідь\n"
+                        L"2. 🤖  Представся \x2014 бот розповідає про себе\n"
+                        L"3.  🇺🇦 Слава Україні \x2014 бот відповідає: \x201CГероям Слава!\x201D\n"
+                        L"4. \xD83D\xDCF5 Розклад \x2014 бот надсилає посилання на розклад КНУ\n"
+                        L"5. \xD83D\xDCDC Команди \x2014 показує цей список";
+                    sendMessageW(token, chatId, helpMsg);
+                }
+                else if (isSchedule) {
+                    sendMessageW(token, chatId, L"\xD83D\xDCF5 Розклад занять: https://asu-srv.pnu.edu.ua/cgi-bin/timetable.cgi?n=700");
+                }
+                else if (isMorning) {
+                    sendMessageW(token, chatId, L"Добрий ранок! Бажаю вдалого дня!");
+                }
+                else if (isIntro) {
+                    sendMessageW(token, chatId, L"Привіт! Я ваш телеграм-бот, створений на C++!");
+                }
+                else if (isSlava) {
+                    sendMessageW(token, chatId, L"Героям Слава!");
+                }
+                else if (isGreeting) {
+                    sendMessageW(token, chatId, L"Привіт! \xD83D\xDC4B");
+                }
+            }
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+    }
+
+    return 0;
+}

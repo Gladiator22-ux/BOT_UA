@@ -148,7 +148,7 @@ int main() {
     SetConsoleCP(65001);
 #endif
 
-    std::string token = "8659591310:AAGHNgi7ON3fsAxg6DJBBE6lTRM3QuyHXEM";
+    std::string token = "8659591310:AAFNEhSicRI8NXMVDSzqLMPGOF09ybdk7io";
     std::string lastUpdateId = getLatestUpdateId(token);
 
     std::cout << "=== Бот Живчик повністю готовий! ===" << std::endl;

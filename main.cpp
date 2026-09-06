@@ -223,7 +223,7 @@ int main() {
                         // Чітке зіставлення команд
                         bool isCommands = (cleanText == "команди") || (cleanText == "/help");
                         bool isSchedule = (cleanText == "розклад") || (cleanText == "/schedule");
-                        bool isBells    = (cleanText == "дзвінки") || (cleanText == "розклад дзвінків") || (cleanText == "/bells");
+                        bool isBells    = (cleanText == "дзвінки") || (cleanText == "Дзвінки") || (cleanText == "Дзвінки ") || (cleanText == "дзвінки ") || (cleanText == "/bells");
                         bool isMorning  = (cleanText == "добрий ранок");
                         bool isIntro    = (cleanText == "представся") || (cleanText == "хто ти");
                         bool isSlava    = (cleanText == "слава україні");

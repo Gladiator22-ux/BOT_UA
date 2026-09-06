@@ -6,7 +6,7 @@
 #include <cstdlib>
 #include <thread>
 #include <chrono>
-  
+
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -197,6 +197,7 @@ int main() {
 
     std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
     long long currentOffset = getInitialOffset(token);
+    long long lastProcessedUpdateId = -1;
 
     std::cout << "=== Бот Живчик повністю готовий! ===" << std::endl;
 
@@ -216,7 +217,9 @@ int main() {
                 try {
                     long long updateId = std::stoll(currentUpdateIdStr);
 
-                    if (updateId >= currentOffset) {
+                    // Гарантуємо, що одне й те саме оновлення обробляється лише один раз
+                    if (updateId >= currentOffset && updateId != lastProcessedUpdateId) {
+                        lastProcessedUpdateId = updateId;
                         currentOffset = updateId + 1;
 
                         std::string rawMsgText = extractJsonValue(content, "text");

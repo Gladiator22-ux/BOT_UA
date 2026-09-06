@@ -11,6 +11,14 @@
 #include <windows.h>
 #endif
 
+// Видалення пробілів та службових символів \r, \n з кінців рядка
+std::string trim(const std::string& str) {
+    size_t first = str.find_first_not_of(" \t\n\r");
+    if (first == std::string::npos) return "";
+    size_t last = str.find_last_not_of(" \t\n\r");
+    return str.substr(first, (last - first + 1));
+}
+
 // Переведення рядка у нижній регістр для зручної перевірки
 std::string toLower(std::string str) {
     std::transform(str.begin(), str.end(), str.begin(), ::tolower);
@@ -144,8 +152,8 @@ void sendMessage(const std::string& token, const std::string& chatId, const std:
     system(cmd.c_str());
 }
 
-// Функція надсилання зображення через пряме URL-посилання з GitHub
-void sendPhotoUrl(const std::string& token, const std::string& chatId, const std::string& imageUrl) {
+// Надсилання локального зображення
+void sendLocalPhoto(const std::string& token, const std::string& chatId, const std::string& filePath) {
     if (chatId.empty()) return;
 
 #ifdef _WIN32
@@ -155,8 +163,8 @@ void sendPhotoUrl(const std::string& token, const std::string& chatId, const std
 #endif
 
     std::string cmd = "curl -s -X POST \"https://api.telegram.org/bot" + token +
-                      "/sendPhoto\" -d \"chat_id=" + chatId +
-                      "\" -d \"photo=" + imageUrl + "\" > " + nullDev;
+                      "/sendPhoto\" -F \"chat_id=" + chatId +
+                      "\" -F \"photo=@" + filePath + "\" > " + nullDev;
     system(cmd.c_str());
 }
 
@@ -216,14 +224,20 @@ int main() {
                         std::string userName = extractUserName(content);
 
                         std::string msgText = decodeUnicode(rawMsgText);
-                        std::string cleanText = toLower(msgText);
+                        std::string cleanText = trim(toLower(msgText));
 
                         std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
 
                         // Чітке зіставлення команд
                         bool isCommands = (cleanText == "команди") || (cleanText == "/help");
                         bool isSchedule = (cleanText == "розклад") || (cleanText == "/schedule");
-                        bool isBells    = (cleanText == "дзвінки") || (cleanText == "Дзвінки") || (cleanText == "Дзвінки ") || (cleanText == "дзвінки ") || (cleanText == "/bells");
+                        bool isBells    = (cleanText == "дзвінки") || 
+                                          (cleanText == "дзвінки ") || 
+                                          (msgText == "Дзвінки") || 
+                                          (msgText == "Дзвінки ") || 
+                                          (cleanText == "розклад дзвінків") || 
+                                          (cleanText == "/bells");
+
                         bool isMorning  = (cleanText == "добрий ранок");
                         bool isIntro    = (cleanText == "представся") || (cleanText == "хто ти");
                         bool isSlava    = (cleanText == "слава україні");
@@ -241,9 +255,7 @@ int main() {
                             sendMessage(token, chatId, helpMsg);
                         }
                         else if (isBells) {
-                            // Замініть на ваше Raw-посилання з GitHub
-                            std::string githubPhotoUrl = "https://raw.githubusercontent.com/ВАШ_НІК/ВАШ_РЕПОЗИТОРІЙ/main/bells.png";
-                            sendPhotoUrl(token, chatId, githubPhotoUrl);
+                            sendLocalPhoto(token, chatId, "bells.png");
                         }
                         else if (isSchedule) {
                             sendMessage(token, chatId, "📱 Розклад занять: https://asu-srv.pnu.edu.ua/cgi-bin/timetable.cgi?n=700");

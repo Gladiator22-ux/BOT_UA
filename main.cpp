@@ -255,7 +255,7 @@ int main() {
                             sendMessage(token, chatId, helpMsg);
                         }
                         else if (isBells) {
-                            sendLocalPhoto(token, chatId, "bells.png");
+                            sendLocalPhoto(token, chatId, "bells.jpg");
                         }
                         else if (isSchedule) {
                             sendMessage(token, chatId, "📱 Розклад занять: https://asu-srv.pnu.edu.ua/cgi-bin/timetable.cgi?n=700");

@@ -144,6 +144,22 @@ void sendMessage(const std::string& token, const std::string& chatId, const std:
     system(cmd.c_str());
 }
 
+// Функція надсилання зображення у чат
+void sendPhoto(const std::string& token, const std::string& chatId, const std::string& imagePath) {
+    if (chatId.empty()) return;
+
+#ifdef _WIN32
+    std::string nullDev = "nul";
+#else
+    std::string nullDev = "/dev/null";
+#endif
+
+    std::string cmd = "curl -s -X POST \"https://api.telegram.org/bot" + token +
+                      "/sendPhoto\" -F \"chat_id=" + chatId +
+                      "\" -F \"photo=@" + imagePath + "\" > " + nullDev;
+    system(cmd.c_str());
+}
+
 long long getInitialOffset(const std::string& token) {
     std::string fetchCmd = "curl -s \"https://api.telegram.org/bot" + token +
                            "/getUpdates?offset=-1\" > last_msg.json";
@@ -205,12 +221,13 @@ int main() {
                         std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
 
                         // Чітке зіставлення команд
-                        bool isCommands = (cleanText == "Команди") || (cleanText == "/help");
-                        bool isSchedule = (cleanText == "Розклад") || (cleanText == "/schedule") || (cleanText == "Розклад ");
-                        bool isMorning  = (cleanText == "Добрий ранок") || (cleanText == "Добрий ранок ");
-                        bool isIntro    = (cleanText == "Представся") || (cleanText == "Хто ти");
-                        bool isSlava    = (cleanText == "Слава Україні");
-                        bool isGreeting = (cleanText == "Привіт Живчик") || (cleanText == "Привіт Живчик");
+                        bool isCommands = (cleanText == "команди") || (cleanText == "/help");
+                        bool isSchedule = (cleanText == "розклад") || (cleanText == "/schedule");
+                        bool isBells    = (cleanText == "дзвінки") || (cleanText == "розклад дзвінків") || (cleanText == "/bells");
+                        bool isMorning  = (cleanText == "добрий ранок");
+                        bool isIntro    = (cleanText == "представся") || (cleanText == "хто ти");
+                        bool isSlava    = (cleanText == "слава україні");
+                        bool isGreeting = (cleanText == "привіт живчик");
 
                         if (isCommands) {
                             std::string helpMsg =
@@ -219,8 +236,12 @@ int main() {
                                 "2. 🤖 Представся — бот розповідає про себе\n"
                                 "3. 🇺🇦 Слава Україні — бот відповідає: \"Героям Слава!\"\n"
                                 "4. 📱 Розклад — бот надсилає посилання на розклад ПНУ\n"
-                                "5. 📜 Команди — показує цей список";
+                                "5. 🔔 Дзвінки — розклад дзвінків (зображення)\n"
+                                "6. 📜 Команди — показує цей список";
                             sendMessage(token, chatId, helpMsg);
+                        }
+                        else if (isBells) {
+                            sendPhoto(token, chatId, "bells.png");
                         }
                         else if (isSchedule) {
                             sendMessage(token, chatId, "📱 Розклад занять: https://asu-srv.pnu.edu.ua/cgi-bin/timetable.cgi?n=700");

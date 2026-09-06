@@ -144,8 +144,8 @@ void sendMessage(const std::string& token, const std::string& chatId, const std:
     system(cmd.c_str());
 }
 
-// Функція надсилання зображення у чат
-void sendPhoto(const std::string& token, const std::string& chatId, const std::string& imagePath) {
+// Функція надсилання зображення через пряме URL-посилання з GitHub
+void sendPhotoUrl(const std::string& token, const std::string& chatId, const std::string& imageUrl) {
     if (chatId.empty()) return;
 
 #ifdef _WIN32
@@ -155,8 +155,8 @@ void sendPhoto(const std::string& token, const std::string& chatId, const std::s
 #endif
 
     std::string cmd = "curl -s -X POST \"https://api.telegram.org/bot" + token +
-                      "/sendPhoto\" -F \"chat_id=" + chatId +
-                      "\" -F \"photo=@" + imagePath + "\" > " + nullDev;
+                      "/sendPhoto\" -d \"chat_id=" + chatId +
+                      "\" -d \"photo=" + imageUrl + "\" > " + nullDev;
     system(cmd.c_str());
 }
 
@@ -241,7 +241,9 @@ int main() {
                             sendMessage(token, chatId, helpMsg);
                         }
                         else if (isBells) {
-                            sendPhoto(token, chatId, "bells.png");
+                            // Замініть на ваше Raw-посилання з GitHub
+                            std::string githubPhotoUrl = "https://raw.githubusercontent.com/ВАШ_НІК/ВАШ_РЕПОЗИТОРІЙ/main/bells.png";
+                            sendPhotoUrl(token, chatId, githubPhotoUrl);
                         }
                         else if (isSchedule) {
                             sendMessage(token, chatId, "📱 Розклад занять: https://asu-srv.pnu.edu.ua/cgi-bin/timetable.cgi?n=700");

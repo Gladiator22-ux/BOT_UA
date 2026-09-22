@@ -469,8 +469,12 @@ int main() {
                         lastProcessedUpdateId = updateId;
                         currentOffset = updateId + 1;
 
-                        std::string rawMsgText = extractJsonValue(content, "text");
-                        std::string chatIdStr = extractChatId(content);
+                       // Витягуємо текст повідомлення з правильного блоку message
+                        size_t msgPos = content.find("\"message\":");
+                        std::string messageBlock = (msgPos != std::string::npos) ? content.substr(msgPos, 500) : content;
+
+                        std::string rawMsgText = extractJsonValue(messageBlock, "text");
+                        std::string chatIdStr = extractChatId(messageBlock);
                         if (!chatIdStr.empty()) {
                             activeChatIdForCron = std::stoll(chatIdStr);
                         }
@@ -481,6 +485,7 @@ int main() {
                         std::cout << "📩 Отримано: " << msgText << std::endl;
                         std::cout << "🧹 Нормалізовано: " << cleanText << std::endl;
 
+                        // Перевірка команд
                         if (cleanText.find("старт") == 0 || cleanText.find("/start") == 0) {
                             std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
                                                    "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
@@ -510,19 +515,15 @@ int main() {
                         else if (cleanText.find("увести дедлайн") == 0) {
                             std::string deadlineContent = "";
                             
-                            // Витягуємо текст після фрази "увести дедлайн" напряму з оригінального рядка (msgText)
-                            // використовуючи довжину базової фрази або шукаючи за допомогою сумісного підходу
-                            std::string prefix = "увести дедлайн";
-                            if (msgText.length() > prefix.length()) {
-                                // Шукаємо індекс в оригінальному msgText без урахування регістру префікса
-                                std::string lowerMsg = toLowerUa(msgText);
-                                size_t pos = lowerMsg.find(prefix);
-                                if (pos != std::string::npos) {
-                                    deadlineContent = msgText.substr(pos + prefix.length());
-                                }
+                            // Шукаємо ключову фразу без урахування регістру в оригінальному тексті
+                            std::string target = "увести дедлайн";
+                            size_t pos = cleanText.find(target);
+                            if (pos != std::string::npos) {
+                                // Вирізаємо все, що йде після "увести дедлайн" у нормалізованому тексті
+                                deadlineContent = cleanText.substr(pos + target.length());
                             }
 
-                            // Обрізаємо зайві пробіли з обох кінців
+                            // Чистимо від зайвих пробілів на початку/в кінці
                             size_t start = deadlineContent.find_first_not_of(" \t\n\r");
                             if (start != std::string::npos) {
                                 size_t end = deadlineContent.find_last_not_of(" \t\n\r");

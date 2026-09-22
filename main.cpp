@@ -187,8 +187,8 @@ long long sendMessageAndGetId(const std::string& token, const std::string& chatI
     }
     std::string tempResFile = "send_res.txt";
     std::string cmd = "curl -s -X POST \"https://api.telegram.org/bot" + token +
-                      "/sendMessage\" -F \"chat_id=" + chatId +
-                      "\" -F \"text=<send_msg.txt\" > " + tempResFile;
+                    "/sendMessage\" -F \"chat_id=" + chatId +
+                    "\" -F \"text=<send_msg.txt\" > " + tempResFile;
     system(cmd.c_str());
 
     std::ifstream resFile(tempResFile, std::ios::binary);
@@ -485,7 +485,7 @@ int main() {
                         std::cout << "📩 Отримано: " << msgText << std::endl;
                         std::cout << "🧹 Нормалізовано: " << cleanText << std::endl;
 
-                        // Перевірка команд (працює з великої/малої літери, з пробілом у кінці чи без)
+                        // Перевірка команд
                         if (cleanText.find("старт") == 0 || cleanText.find("/start") == 0) {
                             std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
                                                    "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
@@ -515,7 +515,6 @@ int main() {
                         else if (cleanText.find("увести дедлайн") == 0) {
                             std::string deadlineContent = "";
                             
-                            // Шукаємо другий пробіл, щоб відокремити слова "увести дедлайн" від самого тексту
                             size_t firstSpace = msgText.find(' ');
                             if (firstSpace != std::string::npos) {
                                 size_t secondSpace = msgText.find(' ', firstSpace + 1);
@@ -524,12 +523,10 @@ int main() {
                                 }
                             }
                             
-                            // Якщо не вдалося через пробіли, обрізаємо фіксовану кількість байтів (на випадок нюансів)
                             if (deadlineContent.empty() && msgText.length() > 14) {
                                 deadlineContent = msgText.substr(14);
                             }
 
-                            // Очищаємо від зайвих пробілів на початку та в кінці
                             size_t start = deadlineContent.find_first_not_of(" \t\n\r");
                             if (start != std::string::npos) {
                                 size_t end = deadlineContent.find_last_not_of(" \t\n\r");

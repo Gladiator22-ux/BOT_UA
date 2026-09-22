@@ -235,22 +235,27 @@ std::string getFullDayWeather() {
     double lon = 24.7111;
     std::string fullPlaceName = "Івано-Франківськ (Івано-Франківський район)";
 
+    // Додаємо wind_speed_unit=ms, щоб швидкість відразу була в метрах за секунду
     std::string url = "https://api.open-meteo.com/v1/forecast?latitude=" + std::to_string(lat) + 
                       "&longitude=" + std::to_string(lon) + 
-                      "&current=temperature_2m,relative_humidity_2m,apparent_temperature,surface_pressure,wind_speed_10m,wind_direction_10m,weather_code&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m&daily=sunrise,sunset&timezone=auto";
+                      "&current=temperature_2m,relative_humidity_2m,apparent_temperature,surface_pressure,wind_speed_10m,wind_direction_10m,weather_code&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m&daily=sunrise,sunset&wind_speed_unit=ms&timezone=auto";
 
     std::string resp = execCurl(url);
     if (resp.empty() || resp.find("current") == std::string::npos) {
         return "⚠️ Помилка отримання даних від погодного сервера.";
     }
 
-    std::string tempCur = extractJsonValue(resp, "temperature_2m");
-    std::string appTemp = extractJsonValue(resp, "apparent_temperature");
-    std::string humCur  = extractJsonValue(resp, "relative_humidity_2m");
-    std::string press   = extractJsonValue(resp, "surface_pressure");
-    std::string windCur = extractJsonValue(resp, "wind_speed_10m");
-    std::string windDir = extractJsonValue(resp, "wind_direction_10m");
-    std::string weatherCodeStr = extractJsonValue(resp, "weather_code");
+    // Витягуємо поточні значення з блоку "current"
+    size_t currentPos = resp.find("\"current\":");
+    std::string currentBlock = (currentPos != std::string::npos) ? resp.substr(currentPos, 300) : resp;
+
+    std::string tempCur = extractJsonValue(currentBlock, "temperature_2m");
+    std::string appTemp = extractJsonValue(currentBlock, "apparent_temperature");
+    std::string humCur  = extractJsonValue(currentBlock, "relative_humidity_2m");
+    std::string press   = extractJsonValue(currentBlock, "surface_pressure");
+    std::string windCur = extractJsonValue(currentBlock, "wind_speed_10m");
+    std::string windDir = extractJsonValue(currentBlock, "wind_direction_10m");
+    std::string weatherCodeStr = extractJsonValue(currentBlock, "weather_code");
 
     std::string sunriseFull = extractJsonValue(resp, "sunrise");
     std::string sunsetFull = extractJsonValue(resp, "sunset");
@@ -278,11 +283,11 @@ std::string getFullDayWeather() {
 
     std::string result = "Погода " + fullPlaceName + ", " + std::string(dateBuffer) + "\n\n";
     result += "Поточна\n";
-    result += curIcon + " +" + tempCur + "°C (Відчувається як +" + appTemp + "°C)\n";
+    result += curIcon + " +" + (tempCur.empty() ? "0" : tempCur) + "°C (Відчувається як +" + (appTemp.empty() ? "0" : appTemp) + "°C)\n";
     result += curDesc + "\n";
     result += "Тиск: " + std::to_string(pressureMmHg) + " мм рт.ст.\n";
-    result += "Вологість: " + humCur + "%\n";
-    result += "Вітер: " + getWindDirection(windDirDeg) + ", " + windCur + " м/с.\n";
+    result += "Вологість: " + (humCur.empty() ? "0" : humCur) + "%\n";
+    result += "Вітер: " + getWindDirection(windDirDeg) + ", " + (windCur.empty() ? "0" : windCur) + " м/с.\n";
     result += "Схід Сонця: " + sunriseTime + " 🌞 Захід Сонця: " + sunsetTime + "\n\n";
     
     result += "Якість повітря 🌳 6 AQI\n";
@@ -290,7 +295,6 @@ std::string getFullDayWeather() {
     
     result += "Прогноз на весь день (00:00 - 23:00)\n";
 
-    // Проходимо по всіх 24 годинах доби (від 0 до 23)
     for (int i = 0; i < 24; ++i) {
         std::string hourStr = (i < 10 ? "0" : "") + std::to_string(i) + ":00";
         
@@ -322,7 +326,6 @@ std::string getFullDayWeather() {
     result += "\n🔗 Джерело: https://sinoptik.ua/pohoda/ivano-frankivsk";
     return result;
 }
-
 int main() {
 #ifdef _WIN32
     SetConsoleOutputCP(65001);

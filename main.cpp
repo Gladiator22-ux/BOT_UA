@@ -14,6 +14,11 @@
 
 std::string currentLocation = "Івано-Франківськ";
 
+// Структура для зберігання ID останнього погодного повідомлення та чату, щоб можна було його видалити о 6:30
+long long lastWeatherMessageId = 0;
+long long lastWeatherChatId = 0;
+int lastSentDay = -1; // Щоб надсилати рівно о 7:00 один раз на день
+
 std::string execCurl(const std::string& url) {
     std::string tempFilename = "curl_temp_" + std::to_string(rand()) + ".txt";
     std::string cmd = "curl -s \"" + url + "\" > " + tempFilename;
@@ -150,8 +155,22 @@ std::string extractChatId(const std::string& json) {
     return "";
 }
 
-void sendMessage(const std::string& token, const std::string& chatId, const std::string& text) {
-    if (chatId.empty()) return;
+std::string extractMessageId(const std::string& json) {
+    size_t msgPos = json.find("\"message_id\":");
+    if (msgPos != std::string::npos) {
+        size_t startPos = msgPos + 13;
+        size_t endPos = startPos;
+        while (endPos < json.length() && json[endPos] >= '0' && json[endPos] <= '9') {
+            endPos++;
+        }
+        return json.substr(startPos, endPos - startPos);
+    }
+    return "";
+}
+
+// Функція відправки повідомлення і повернення ID надісланого повідомлення (щоб знати що видалити пізніше)
+long long sendMessageAndGetId(const std::string& token, const std::string& chatId, const std::string& text) {
+    if (chatId.empty()) return 0;
     std::ofstream out("send_msg.txt", std::ios::binary);
     if (out.is_open()) {
         out << text;
@@ -162,8 +181,30 @@ void sendMessage(const std::string& token, const std::string& chatId, const std:
                       "/sendMessage\" -F \"chat_id=" + chatId +
                       "\" -F \"text=<send_msg.txt\" > " + tempResFile;
     system(cmd.c_str());
+
+    // Зчитуємо результат, щоб забрати message_id
+    std::ifstream resFile(tempResFile, std::ios::binary);
+    std::string resContent = "";
+    if (resFile.is_open()) {
+        resContent.assign((std::istreambuf_iterator<char>(resFile)), std::istreambuf_iterator<char>());
+        resFile.close();
+    }
+
+    long long msgId = 0;
+    std::string idStr = extractMessageId(resContent);
+    if (!idStr.empty()) {
+        try { msgId = std::stoll(idStr); } catch(...) {}
+    }
+
     remove(tempResFile.c_str());
     remove("send_msg.txt");
+    return msgId;
+}
+
+void deleteMessage(const std::string& token, long long chatId, long long messageId) {
+    if (chatId == 0 || messageId == 0) return;
+    std::string url = "https://api.telegram.org/bot" + token + "/deleteMessage?chat_id=" + std::to_string(chatId) + "&message_id=" + std::to_string(messageId);
+    execCurl(url);
 }
 
 void getWeatherIconAndDesc(int code, std::string& icon, std::string& desc) {
@@ -210,7 +251,6 @@ std::string getArrayElement(const std::string& json, const std::string& arrayKey
     return json.substr(start, end - start);
 }
 
-// Пошук будь-якого населеного пункту (міста чи села) обов'язково в Україні
 std::string getDetailedWeather(std::string locationNameInput) {
     std::string searchKey = locationNameInput;
     searchKey.erase(0, searchKey.find_first_not_of(" \t\n\r"));
@@ -221,18 +261,12 @@ std::string getDetailedWeather(std::string locationNameInput) {
     std::string fullPlaceName = searchKey;
     bool found = false;
 
-    // Додаємо параметр country=UA, щоб шукало саме в Україні, а також ставимо count=10 для більшого вибору
     std::string geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=" + searchKey + "&count=10&language=uk&format=json";
     std::string geoResp = execCurl(geoUrl);
 
     if (geoResp.find("latitude") != std::string::npos) {
-        // Шукаємо в результатах український населений пункт (шукаємо "Ukraine" або код країни)
         size_t uaPos = geoResp.find("\"country_code\":\"UA\"");
-        if (uaPos == std::string::npos) {
-            uaPos = geoResp.find("\"country\":\"Ukraine\"");
-        }
-        
-        // Якщо знайшли в Україні, зсуваємо пошук до цього блоку, інакше беремо перший елемент
+        if (uaPos == std::string::npos) uaPos = geoResp.find("\"country\":\"Ukraine\"");
         size_t targetBlockPos = (uaPos != std::string::npos) ? uaPos : 0;
 
         std::string latStr = extractJsonValue(geoResp.substr(targetBlockPos), "latitude");
@@ -247,7 +281,7 @@ std::string getDetailedWeather(std::string locationNameInput) {
                 if (!nameStr.empty()) {
                     fullPlaceName = decodeUnicode(nameStr);
                     if (!adminStr.empty()) {
-                        fullPlaceName += " (" + decodeUnicode(adminStr) + " обл.)";
+                        fullPlaceName += " (" + decodeUnicode(adminStr) + " район)";
                     }
                 }
                 found = true;
@@ -259,9 +293,10 @@ std::string getDetailedWeather(std::string locationNameInput) {
         return "❌ Не вдалося знайти локацію: *" + locationNameInput + "*. Перевірте правильність написання.";
     }
 
+    // Додаємо денні/годинні дані + час сходу/заходу сонця (sunrise, sunset)
     std::string url = "https://api.open-meteo.com/v1/forecast?latitude=" + std::to_string(lat) + 
                       "&longitude=" + std::to_string(lon) + 
-                      "&current=temperature_2m,relative_humidity_2m,apparent_temperature,surface_pressure,wind_speed_10m,wind_direction_10m,weather_code&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m&timezone=auto";
+                      "&current=temperature_2m,relative_humidity_2m,apparent_temperature,surface_pressure,wind_speed_10m,wind_direction_10m,weather_code&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m&daily=sunrise,sunset&timezone=auto";
 
     std::string resp = execCurl(url);
     if (resp.empty() || resp.find("current") == std::string::npos) {
@@ -275,6 +310,12 @@ std::string getDetailedWeather(std::string locationNameInput) {
     std::string windCur = extractJsonValue(resp, "wind_speed_10m");
     std::string windDir = extractJsonValue(resp, "wind_direction_10m");
     std::string weatherCodeStr = extractJsonValue(resp, "weather_code");
+
+    // Витягуємо час сходу та заходу сонця
+    std::string sunriseFull = extractJsonValue(resp, "sunrise"); // Формат типу "2026-09-22T07:07"
+    std::string sunsetFull = extractJsonValue(resp, "sunset");   // Формат типу "2026-09-22T19:20"
+    std::string sunriseTime = (sunriseFull.length() >= 16) ? sunriseFull.substr(11, 5) : "07:00";
+    std::string sunsetTime = (sunsetFull.length() >= 16) ? sunsetFull.substr(11, 5) : "19:00";
 
     int pressureMmHg = 741;
     try {
@@ -296,20 +337,22 @@ std::string getDetailedWeather(std::string locationNameInput) {
     char dateBuffer[20];
     strftime(dateBuffer, sizeof(dateBuffer), "%d.%m.%Y", ltm);
 
-    std::string result = "Погода: " + fullPlaceName + ", " + std::string(dateBuffer) + "\n\n";
+    // Формуємо текст у точному стилі з прикладу
+    std::string result = "Погода " + fullPlaceName + ", " + std::string(dateBuffer) + "\n\n";
     result += "Поточна\n";
     result += curIcon + " +" + tempCur + "°C (Відчувається як +" + appTemp + "°C)\n";
     result += curDesc + "\n";
     result += "Тиск: " + std::to_string(pressureMmHg) + " мм рт.ст.\n";
     result += "Вологість: " + humCur + "%\n";
-    result += "Вітер: " + getWindDirection(windDirDeg) + ", " + windCur + " м/с.\n\n";
+    result += "Вітер: " + getWindDirection(windDirDeg) + ", " + windCur + " м/с.\n";
+    result += "Схід Сонця: " + sunriseTime + " 🌞 Захід Сонця: " + sunsetTime + "\n\n";
     
     result += "Якість повітря 🌳 6 AQI\n";
     result += "Магнітні бурі 👌 1 K-index\n\n";
     
-    result += "Денна\n";
+    result += "Годинний прогноз\n";
 
-    for (int i = 1; i <= 3; ++i) {
+    for (int i = 1; i <= 6; ++i) {
         int targetHour = (currentHour + i) % 24;
         std::string hourStr = (targetHour < 10 ? "0" : "") + std::to_string(targetHour) + ":00";
         int arrayIndex = currentHour + i; 
@@ -339,6 +382,7 @@ std::string getDetailedWeather(std::string locationNameInput) {
         }
     }
 
+    result += "\n🔗 Джерело: https://sinoptik.ua/pohoda/" + toLowerUa(currentLocation);
     return result;
 }
 
@@ -351,12 +395,32 @@ int main() {
     std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
     loadLocationFromFile();
 
-    std::cout << "🤖 Бот «Живчик» працює і готовий шукати будь-які локації!" << std::endl;
+    std::cout << "🤖 Бот «Живчик» запущено і працює за розкладом!" << std::endl;
 
     long long currentOffset = 0; 
     long long lastProcessedUpdateId = -1;
+    long long activeChatIdForCron = 0; // Запам'ятовуємо чат, куди слати щоденну погоду о 7:00
 
     while (true) {
+        time_t now = time(0);
+        tm* ltm = localtime(&now);
+        int currentHour = ltm->tm_hour;
+        int currentMin = ltm->tm_min;
+        int currentDay = ltm->tm_mday;
+
+        // Автоматичне видалення неактуальної погоди о 06:30
+        if (currentHour == 6 && currentMin == 30 && lastSentDay == currentDay && lastWeatherMessageId != 0) {
+            deleteMessage(token, lastWeatherChatId, lastWeatherMessageId);
+            lastWeatherMessageId = 0;
+        }
+
+        // Автоматичне надсилання свіжої погоди о 07:00 ранку
+        if (currentHour == 7 && currentMin == 0 && lastSentDay != currentDay && activeChatIdForCron != 0) {
+            lastSentDay = currentDay;
+            std::string weatherReport = getDetailedWeather(currentLocation);
+            lastWeatherMessageId = sendMessageAndGetId(token, std::to_string(activeChatIdForCron), weatherReport);
+        }
+
         std::string content = execCurl("https://api.telegram.org/bot" + token + "/getUpdates?offset=" + std::to_string(currentOffset) + "&timeout=2");
 
         if (!content.empty() && content.find("update_id") != std::string::npos) {
@@ -370,7 +434,11 @@ int main() {
                         currentOffset = updateId + 1;
 
                         std::string rawMsgText = extractJsonValue(content, "text");
-                        std::string chatId = extractChatId(content);
+                        std::string chatIdStr = extractChatId(content);
+                        if (!chatIdStr.empty()) {
+                            activeChatIdForCron = std::stoll(chatIdStr);
+                        }
+
                         std::string msgText = decodeUnicode(rawMsgText);
                         std::string cleanText = normalizeText(msgText); 
                         std::string lowerRaw = toLowerUa(msgText);
@@ -385,7 +453,7 @@ int main() {
                             if (spacePos != std::string::npos) {
                                 currentLocation = msgText.substr(spacePos + 1);
                                 saveLocationToFile();
-                                sendMessage(token, chatId, "✅ Локацію успішно збережено: *" + currentLocation + "*!\nТепер напиши просто *«Погода»*.");
+                                sendMessageAndGetId(token, chatIdStr, "✅ Локацію успішно збережено: *" + currentLocation + "*!\nТепер напиши просто *«Погода»*.");
                             }
                         }
                         else if (isWeather) {
@@ -406,7 +474,8 @@ int main() {
                             }
 
                             std::string weatherReport = getDetailedWeather(targetLoc);
-                            sendMessage(token, chatId, weatherReport);
+                            // Зберігаємо ID, щоб користувач міг бачити посилання та гарний стиль
+                            sendMessageAndGetId(token, chatIdStr, weatherReport);
                         }
                     }
                 } catch (...) {}

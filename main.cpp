@@ -411,9 +411,11 @@ int main() {
                 try {
                     long long updateId = std::stoll(currentUpdateIdStr);
 
-                    if (updateId >= currentOffset && updateId != lastProcessedUpdateId) {
+                    // Обов'язково зсуваємо offset одразу, щоб Telegram не надсилав той самий апдейт повторно
+                    currentOffset = updateId + 1;
+
+                    if (updateId > lastProcessedUpdateId) {
                         lastProcessedUpdateId = updateId;
-                        currentOffset = updateId + 1;
 
                         std::string rawMsgText = extractJsonValue(content, "text");
                         std::string chatIdStr = extractChatId(content);

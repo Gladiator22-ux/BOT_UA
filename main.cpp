@@ -16,10 +16,6 @@ long long lastWeatherMessageId = 0;
 long long lastWeatherChatId = 0;
 int lastSentDay = -1;
 
-// Змінні для настроюваного часу видалення ранкового повідомлення (за замовчуванням 06:30)
-int deleteHour = 6;
-int deleteMinute = 30;
-
 std::string execCurl(const std::string& url) {
     std::string tempFilename = "curl_temp_" + std::to_string(rand()) + ".txt";
     std::string cmd = "curl -s \"" + url + "\" > " + tempFilename;
@@ -184,10 +180,34 @@ long long sendMessageAndGetId(const std::string& token, const std::string& chatI
     return msgId;
 }
 
-void deleteMessage(const std::string& token, long long chatId, long long messageId) {
-    if (chatId == 0 || messageId == 0) return;
-    std::string url = "https://api.telegram.org/bot" + token + "/deleteMessage?chat_id=" + std::to_string(chatId) + "&message_id=" + std::to_string(messageId);
-    execCurl(url);
+void saveDeadline(const std::string& text) {
+    std::ofstream file("deadlines.txt", std::ios::app);
+    if (file.is_open()) {
+        file << text << "\n";
+        file.close();
+    }
+}
+
+std::string getDeadlinesList() {
+    std::ifstream file("deadlines.txt");
+    if (!file.is_open()) {
+        return "📭 Список дедлайнів поки що порожній.";
+    }
+    std::string result = "📌 Список поточних дедлайнів:\n\n";
+    std::string line;
+    int index = 1;
+    bool hasItems = false;
+    while (std::getline(file, line)) {
+        if (!line.empty()) {
+            result += std::to_string(index++) + ". " + line + "\n";
+            hasItems = true;
+        }
+    }
+    file.close();
+    if (!hasItems) {
+        return "📭 Список дедлайнів поки що порожній.";
+    }
+    return result;
 }
 
 void getWeatherIconAndDesc(int code, std::string& icon, std::string& desc) {
@@ -405,12 +425,7 @@ int main() {
         int currentMin = ltm->tm_min;
         int currentDay = ltm->tm_mday;
 
-        // Видалення за динамічним часом deleteHour:deleteMinute
-        if (currentHour == deleteHour && currentMin == deleteMinute && lastSentDay == currentDay && lastWeatherMessageId != 0) {
-            deleteMessage(token, lastWeatherChatId, lastWeatherMessageId);
-            lastWeatherMessageId = 0;
-        }
-
+        // Щоденна автоматична відправка погоди о 07:00 ранку
         if (currentHour == 7 && currentMin == 0 && lastSentDay != currentDay && activeChatIdForCron != 0) {
             lastSentDay = currentDay;
             std::string weatherReport = getFullDayWeather();
@@ -446,32 +461,13 @@ int main() {
                             std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
                                                    "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
                                                    "📅 **погода завтра** — прогноз погоди на весь наступний день;\n"
-                                                   "💻 **дистанційка** — посилання на Zoom для лекції з Теорії ймовірностей та математичної статистики;\n"
+                                                   "💻 **дистанційка** — посилання на дистанційне підключення до навчання (Zoom);\n"
+                                                   "📌 **дедлайни** — показати список збережених дедлайнів;\n"
+                                                   "✍️ **увести дедлайн [текст]** — додати новий дедлайн;\n"
                                                    "🌅 **добрий ранок** — привітатися з ботом;\n"
-                                                   "🗑 **видаляти о HH:MM** — змінити час автоматичного видалення ранкового повідомлення (наприклад: *видаляти о 07:30*);\n"
                                                    "ℹ️ **старт** — показати цей список команд.";
                             sendMessageAndGetId(token, chatIdStr, helpText);
                         }
-                        else if (cleanText.find("видаляти о") != std::string::npos) {
-                            int h = -1, m = -1;
-                            size_t pos = cleanText.find("о ");
-                            if (pos != std::string::npos) {
-                                std::string timePart = cleanText.substr(pos + 2);
-                                if (sscanf(timePart.c_str(), "%d:%d", &h, &m) == 2) {
-                                    if (h >= 0 && h < 24 && m >= 0 && m < 60) {
-                                        deleteHour = h;
-                                        deleteMinute = m;
-                                        char buf[100];
-                                        sprintf(buf, "✅ Готово! Тепер старе повідомлення буде видалятися о %02d:%02d.", deleteHour, deleteMinute);
-                                        sendMessageAndGetId(token, chatIdStr, buf);
-                                    } else {
-                                        sendMessageAndGetId(token, chatIdStr, "⚠️ Некоректний час. Введіть у форматі: видаляти о 08:30");
-                                    }
-                                } else {
-                                    sendMessageAndGetId(token, chatIdStr, "⚠️ Використовуйте формат: видаляти о HH:MM (наприклад: видаляти о 07:15)");
-                                }
-                            }
-                        } 
                         else if (cleanText.find("добрий ранок") != std::string::npos) {
                             sendMessageAndGetId(token, chatIdStr, "☀️ Доброго ранку! Гарного та продуктивного дня! 😊");
                         }
@@ -480,8 +476,25 @@ int main() {
                             sendMessageAndGetId(token, chatIdStr, weatherReport);
                         }
                         else if (cleanText.find("дистанційка") != std::string::npos) {
-                            std::string distText = "💻 Дистанційне навчання (Zoom)\n\n📊 Предмет: Теорія ймовірностей та математична статистика\n🔗 Посилання на лекцію/практичну:\nПідключитись до конференції Zoom (https://us02web.zoom.us/j/89606571415?pwd=fjpuGtJ8s0JP8YouXnuUx2o3iaQ5IC.1)";
+                            std::string distText = "💻 Дистанційне навчання (Zoom)\n\n🔗 Посилання на дистанційне підключення до навчання:\nhttps://us02web.zoom.us/j/89606571415?pwd=fjpuGtJ8s0JP8YouXnuUx2o3iaQ5IC.1";
                             sendMessageAndGetId(token, chatIdStr, distText);
+                        }
+                        else if (cleanText == "дедлайни" || cleanText == "дедлайн") {
+                            std::string list = getDeadlinesList();
+                            sendMessageAndGetId(token, chatIdStr, list);
+                        }
+                        else if (cleanText.find("увести дедлайн") == 0) {
+                            size_t textStart = 14; // довжина слова "увести дедлайн"
+                            while (textStart < cleanText.length() && (cleanText[textStart] == ' ' || cleanText[textStart] == '\t')) {
+                                textStart++;
+                            }
+                            if (textStart < cleanText.length()) {
+                                std::string deadlineContent = cleanText.substr(textStart);
+                                saveDeadline(deadlineContent);
+                                sendMessageAndGetId(token, chatIdStr, "✅ Дедлайн успішно збережено!");
+                            } else {
+                                sendMessageAndGetId(token, chatIdStr, "⚠️ Будь ласка, вкажіть текст дедлайну після команди (наприклад: *увести дедлайн здати лабу до п'ятниці*).");
+                            }
                         }
                         else if (cleanText.find("погода") != std::string::npos) {
                             std::string weatherReport = getFullDayWeather();

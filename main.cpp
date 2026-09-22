@@ -16,19 +16,17 @@
 std::string currentCity = "";
 bool isCitySet = false;
 
-// Повне очищення рядка: видалення зайвих пробілів з початку, кінця та подвійних пробілів всередині
+// Повне очищення рядка: видалення пробілів з початку та кінця, переведення у нижній регістр
 std::string cleanInput(const std::string& str) {
     size_t first = str.find_first_not_of(" \t\n\r");
     if (first == std::string::npos) return "";
     size_t last = str.find_last_not_of(" \t\n\r");
     std::string result = str.substr(first, (last - first + 1));
 
-    // Переведення у нижній регістр
     std::transform(result.begin(), result.end(), result.begin(), ::tolower);
     return result;
 }
 
-// Переведення рядка у нижній регістр для перевірки префіксів (наприклад, "місто: ...")
 std::string toLower(std::string str) {
     std::transform(str.begin(), str.end(), str.begin(), ::tolower);
     return str;
@@ -173,7 +171,7 @@ void sendLocalPhoto(const std::string& token, const std::string& chatId, const s
 
     std::string cmd = "curl -s -X POST \"https://api.telegram.org/bot" + token +
                       "/sendPhoto\" -F \"chat_id=" + chatId +
-                      \" -F \"photo=@" + filePath + "\" > " + nullDev;
+                      "\" -F \"photo=@" + filePath + "\" > " + nullDev;
     system(cmd.c_str());
 }
 
@@ -244,7 +242,7 @@ int main() {
     std::string savedChatId = ""; 
     bool morningSentToday = false;
 
-    std::cout << "=== Бот Живчик повністю готовий! ===" << std::endl;
+    std::cout << "=== Бот Живчик повністю готовий і захищений від дублювання! ===" << std::endl;
 
     while (true) {
         auto now = std::chrono::system_clock::now();
@@ -261,7 +259,7 @@ int main() {
             lastCheckedDay = currentDay;
         }
 
-        // Ранкова розсилка о 7:00 (якщо місто вже задане і є збережений чат)
+        // Ранкова розсилка о 7:00 ранку
         if (currentHour == 7 && currentMinute == 0 && !morningSentToday && !savedChatId.empty() && isCitySet) {
             std::string morningReport = "🌅 *Доброго ранку!*\n\n" + getWeatherFull(false) + 
                                         "\n\n" + getDeadlinesFromFile();
@@ -269,6 +267,7 @@ int main() {
             morningSentToday = true;
         }
 
+        // Запит оновлень із таймаутом
         std::string fetchCmd = "curl -s \"https://api.telegram.org/bot" + token +
                                "/getUpdates?offset=" + std::to_string(currentOffset) + "&timeout=5\" > last_msg.json";
         system(fetchCmd.c_str());
@@ -284,9 +283,10 @@ int main() {
                 try {
                     long long updateId = std::stoll(currentUpdateIdStr);
 
+                    // Перевіряємо, щоб оновлення не оброблялося двічі
                     if (updateId >= currentOffset && updateId != lastProcessedUpdateId) {
                         lastProcessedUpdateId = updateId;
-                        currentOffset = updateId + 1;
+                        currentOffset = updateId + 1; // Зсуваємо офсет одразу, щоб Telegram не надсилав його знову
 
                         std::string rawMsgText = extractJsonValue(content, "text");
                         std::string chatId = extractChatId(content);
@@ -297,12 +297,12 @@ int main() {
                         }
 
                         std::string msgText = decodeUnicode(rawMsgText);
-                        std::string cleanText = cleanInput(msgText); // Повністю очищений рядок (малі літери, без зайвих пробілів)
+                        std::string cleanText = cleanInput(msgText); 
                         std::string lowerRawMsg = toLower(msgText);
 
                         std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
 
-                        // Перевірка команд (незалежно від регістру та пробілів)
+                        // Перевірка команд (ігнорує великі/малі літери та пробіли)
                         bool isCommands  = (cleanText == "команди") || (cleanText == "/help");
                         bool isSchedule  = (cleanText == "розклад") || (cleanText == "/schedule");
                         bool isBells     = (cleanText == "дзвінки") || (cleanText == "розклад дзвінків") || (cleanText == "/bells");
@@ -316,15 +316,13 @@ int main() {
                         bool isWeatherToday  = (cleanText == "погода сьогодні");
                         bool isWeatherTomorrow = (cleanText == "погода завтра");
                         
-                        // Перевірка введення міста або області (перевіряємо за допомогою lowerRawMsg з урахуванням пробілів)
                         bool isSetCity       = (lowerRawMsg.rfind("місто:", 0) == 0) || (lowerRawMsg.rfind("city:", 0) == 0) || 
                                                (lowerRawMsg.rfind("область:", 0) == 0);
 
                         if (isSetCity) {
                             size_t colonPos = msgText.find(':');
                             if (colonPos != std::string::npos && colonPos + 1 < msgText.length()) {
-                                currentCity = cleanInput(msgText.substr(colonPos + 1)); // Очищаємо назву міста
-                                // Робимо першу літеру великою для краси
+                                currentCity = cleanInput(msgText.substr(colonPos + 1));
                                 if (!currentCity.empty()) {
                                     currentCity[0] = toupper(currentCity[0]);
                                 }

@@ -60,7 +60,6 @@ std::string toLowerUa(std::string str) {
     return str;
 }
 
-// Повне очищення: приводить до нижнього регістру, прибирає зайві пробіли на початку та в кінці, а також згортає подвійні пробіли
 std::string normalizeText(const std::string& str) {
     std::string lower = toLowerUa(str);
     size_t first = lower.find_first_not_of(" \t\n\r");
@@ -68,7 +67,6 @@ std::string normalizeText(const std::string& str) {
     size_t last = lower.find_last_not_of(" \t\n\r");
     std::string trimmed = lower.substr(first, (last - first + 1));
     
-    // Прибираємо зайві внутрішні пробіли (якщо є кілька підряд)
     std::string result = "";
     bool lastWasSpace = false;
     for (char c : trimmed) {
@@ -442,7 +440,6 @@ int main() {
         int currentMin = ltm->tm_min;
         int currentDay = ltm->tm_mday;
 
-        // Щоденна автоматична відправка погоди о 07:00 ранку
         if (currentHour == 7 && currentMin == 0 && lastSentDay != currentDay && activeChatIdForCron != 0) {
             lastSentDay = currentDay;
             std::string weatherReport = getFullDayWeather();
@@ -472,8 +469,9 @@ int main() {
                         std::string cleanText = normalizeText(msgText); 
 
                         std::cout << "📩 Отримано: " << msgText << std::endl;
+                        std::cout << "🧹 Нормалізовано: " << cleanText << std::endl;
 
-                        // Перевірка команд (тепер регістр, великі/малі літери та пробіли на початку/в кінці не мають значення)
+                        // Перевірка команд (незалежно від регістру та пробілів)
                         if (cleanText.find("старт") == 0 || cleanText.find("/start") == 0) {
                             std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
                                                    "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
@@ -501,14 +499,15 @@ int main() {
                             sendMessageAndGetId(token, chatIdStr, list);
                         }
                         else if (cleanText.find("увести дедлайн") == 0) {
-                            // Витягуємо оригінальний текст після команди (зберігаючи оригінальний регістр користувача для самого дедлайну)
+                            // Шукаємо позицію команди без урахування регістру в оригінальному тексті
+                            std::string lowerOriginal = toLowerUa(msgText);
+                            size_t keywordPos = lowerOriginal.find("увести дедлайн");
                             std::string originalSub = "";
-                            size_t keywordPos = toLowerUa(msgText).find("увести дедлайн");
+                            
                             if (keywordPos != std::string::npos) {
                                 originalSub = msgText.substr(keywordPos + 14);
                             }
                             
-                            // Обрізаємо пробіли з оригінального тексту дедлайну
                             size_t start = originalSub.find_first_not_of(" \t\n\r");
                             if (start != std::string::npos) {
                                 size_t end = originalSub.find_last_not_of(" \t\n\r");

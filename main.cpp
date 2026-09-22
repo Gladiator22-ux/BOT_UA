@@ -45,7 +45,7 @@ std::string toLowerUa(std::string str) {
         if (c >= 'A' && c <= 'Z') {
             str[i] = c + 32;
         }
-        // Кириليця UTF-8 (опрацювання байтів)
+        // Кирилиця UTF-8 (опрацювання байтів)
         else if (i + 1 < str.length()) {
             unsigned char b1 = str[i];
             unsigned char b2 = str[i + 1];
@@ -513,26 +513,34 @@ int main() {
                             sendMessageAndGetId(token, chatIdStr, list);
                         }
                         else if (cleanText.find("увести дедлайн") == 0) {
-                            // Шукаємо позицію команди без урахування регістру в оригінальному тексті
-                            std::string lowerOriginal = toLowerUa(msgText);
-                            size_t keywordPos = lowerOriginal.find("увести дедлайн");
-                            std::string originalSub = "";
+                            std::string deadlineContent = "";
                             
-                            if (keywordPos != std::string::npos) {
-                                originalSub = msgText.substr(keywordPos + 14);
+                            // Шукаємо другий пробіл, щоб відокремити слова "увести дедлайн" від самого тексту
+                            size_t firstSpace = msgText.find(' ');
+                            if (firstSpace != std::string::npos) {
+                                size_t secondSpace = msgText.find(' ', firstSpace + 1);
+                                if (secondSpace != std::string::npos) {
+                                    deadlineContent = msgText.substr(secondSpace + 1);
+                                }
                             }
                             
-                            size_t start = originalSub.find_first_not_of(" \t\n\r");
+                            // Якщо не вдалося через пробіли, обрізаємо фіксовану кількість байтів (на випадок нюансів)
+                            if (deadlineContent.empty() && msgText.length() > 14) {
+                                deadlineContent = msgText.substr(14);
+                            }
+
+                            // Очищаємо від зайвих пробілів на початку та в кінці
+                            size_t start = deadlineContent.find_first_not_of(" \t\n\r");
                             if (start != std::string::npos) {
-                                size_t end = originalSub.find_last_not_of(" \t\n\r");
-                                std::string deadlineContent = originalSub.substr(start, (end - start + 1));
-                                
-                                if (!deadlineContent.empty()) {
-                                    saveDeadline(deadlineContent);
-                                    sendMessageAndGetId(token, chatIdStr, "✅ Дедлайн успішно збережено!");
-                                } else {
-                                    sendMessageAndGetId(token, chatIdStr, "⚠️ Будь ласка, вкажіть текст дедлайну після команди.");
-                                }
+                                size_t end = deadlineContent.find_last_not_of(" \t\n\r");
+                                deadlineContent = deadlineContent.substr(start, (end - start + 1));
+                            } else {
+                                deadlineContent = "";
+                            }
+                            
+                            if (!deadlineContent.empty()) {
+                                saveDeadline(deadlineContent);
+                                sendMessageAndGetId(token, chatIdStr, "✅ Дедлайн успішно збережено!");
                             } else {
                                 sendMessageAndGetId(token, chatIdStr, "⚠️ Будь ласка, вкажіть текст дедлайну після команди.");
                             }

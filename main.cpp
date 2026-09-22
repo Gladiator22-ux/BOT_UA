@@ -15,7 +15,6 @@ std::string currentCity = "";
 std::string savedChatId = "";
 long long lastWeatherMessageId = 0;
 
-// Безпечне виконання curl з виведенням помилок у разі чого
 std::string execCurl(const std::string& url) {
     std::string cmd = "curl -s \"" + url + "\"";
     std::array<char, 128> buffer;
@@ -219,7 +218,6 @@ std::string getWeatherHourly() {
         return "⚠️ Спочатку вкажіть місто! Напишіть, наприклад:\n`Місто Київ` або `Місто Львів`";
     }
 
-    // Запит детального прогнозу на день з wttr.in
     std::string content = execCurl("https://wttr.in/" + currentCity + "?0&lang=uk");
 
     if (!content.empty() && content.find("<html>") == std::string::npos) {
@@ -227,19 +225,6 @@ std::string getWeatherHourly() {
     }
 
     return "❌ Не вдалося знайти інформацію для міста: *" + currentCity + "*. Перевірте правильність написання.";
-}
-
-long long getInitialOffset(const std::string& token) {
-    std::string content = execCurl("https://api.telegram.org/bot" + token + "/getUpdates?offset=-1");
-    std::string lastId = extractJsonValue(content, "update_id");
-    if (!lastId.empty() && lastId != "0") {
-        try {
-            return std::stoll(lastId) + 1;
-        } catch (...) {
-            return 0;
-        }
-    }
-    return 0;
 }
 
 int main() {
@@ -250,24 +235,17 @@ int main() {
 
     std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
 
-    // Перевірка підключення на старті
-    std::string testApi = execCurl("https://api.telegram.org/bot" + token + "/getMe");
-    if (testApi.find("ok") == std::string::npos) {
-        std::cout << "[ПОМИЛКА] Не вдалося підключитися до Telegram API! Перевірте інтернет або роботу curl." << std::endl;
-    } else {
-        std::cout << "[УСПІХ] Бот успішно з'єднався з Telegram!" << std::endl;
-    }
-
     loadCityFromFile();
     loadWeatherMsgId();
 
-    long long currentOffset = getInitialOffset(token);
+    // Скидаємо offset на 0, щоб бот прочитав останні свіжі повідомлення з нуля
+    long long currentOffset = 0; 
     long long lastProcessedUpdateId = -1;
 
     bool morningSentToday = false;
     bool deletionDoneToday = false;
 
-    std::cout << "=== Бот Живчик працює і слухає чат ===" << std::endl;
+    std::cout << "=== Бот Живчик успішно запущено і чекає повідомлень ===" << std::endl;
 
     while (true) {
         auto now = std::chrono::system_clock::now();
@@ -285,7 +263,6 @@ int main() {
             lastCheckedDay = currentDay;
         }
 
-        // О 6:30 видаляємо старе повідомлення про погоду
         if (currentHour == 6 && currentMinute == 30 && !deletionDoneToday && !savedChatId.empty()) {
             if (lastWeatherMessageId != 0) {
                 deleteMessage(token, savedChatId, lastWeatherMessageId);
@@ -294,7 +271,6 @@ int main() {
             deletionDoneToday = true;
         }
 
-        // О 7:00 надсилаємо свіжу погоду
         if (currentHour == 7 && currentMinute == 0 && !morningSentToday && !savedChatId.empty()) {
             if (!currentCity.empty()) {
                 std::string morningWeather = "🌅 *Доброго ранку! Погода на сьогодні:*\n\n" + getWeatherHourly();
@@ -307,6 +283,12 @@ int main() {
         }
 
         std::string content = execCurl("https://api.telegram.org/bot" + token + "/getUpdates?offset=" + std::to_string(currentOffset) + "&timeout=5");
+        
+        // Відладка: якщо прийшов новий запит від Telegram, виведемо його в консоль
+        if (content.find("update_id") != std::string::npos) {
+            std::cout << "[ОТРИМАНО JSON ВІД TELEGRAM]" << std::endl;
+        }
+
         std::string currentUpdateIdStr = extractJsonValue(content, "update_id");
 
         if (!currentUpdateIdStr.empty() && currentUpdateIdStr != "0") {
@@ -328,7 +310,7 @@ int main() {
                     std::string cleanText = normalizeText(msgText); 
                     std::string lowerRaw = toLowerUa(msgText);
 
-                    std::cout << "Отримано повідомлення: " << msgText << std::endl;
+                    std::cout << "Отримано текст від користувача: " << msgText << std::endl;
 
                     bool isSetCity = (lowerRaw.rfind("місто", 0) == 0) || 
                                      (lowerRaw.rfind("city", 0) == 0) || 

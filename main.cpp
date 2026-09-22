@@ -37,70 +37,35 @@ std::string execCurl(const std::string& url) {
     return result;
 }
 
-// Poprawna konwersja UTF-8 na małe litery (Angielski + Ukraiński)
 std::string toLowerUa(std::string str) {
-    std::string result = "";
-    result.reserve(str.length()); // Optymalizacja pamięci
+    std::transform(str.begin(), str.end(), str.begin(), [](unsigned char c) {
+        return std::tolower(c);
+    });
 
-    for (size_t i = 0; i < str.length(); ++i) {
-        unsigned char c1 = str[i];
+    for (size_t i = 0; i < str.length() - 1; ++i) {
+        unsigned char b1 = str[i];
+        unsigned char b2 = str[i + 1];
 
-        // Klasyczne ASCII (A-Z -> a-z)
-        if (c1 >= 'A' && c1 <= 'Z') {
-            result += static_cast<char>(c1 + 32);
+        if (b1 == 0xD0 && b2 >= 0x90 && b2 <= 0xAF) {
+            str[i + 1] = b2 + 0x20;
         }
-        // Sprawdzenie znaku dwubajtowego UTF-8 (Ukraińska cyrylica)
-        else if (i + 1 < str.length() && c1 == 0xD0) {
-            unsigned char c2 = str[i + 1];
-
-            // Litery А-П (0xD0 0x90 do 0xD0 0xAF) -> zamiana na а-п (0xD0 0xB0 do 0xD0 0xBF)
-            if (c2 >= 0x90 && c2 <= 0xAF) {
-                result += static_cast<char>(0xD0);
-                result += static_cast<char>(c2 + 0x20);
-            }
-            // Litery Р-Я (0xD0 0xB0 do 0xD0 0xBF) -> zamiana na р-я (0xD1 0x80 do 0xD1 0x8F)
-            else if (c2 >= 0xB0 && c2 <= 0xBF) {
-                result += static_cast<char>(0xD1);
-                result += static_cast<char>(c2 - 0x30); // 0xB0 - 0x30 = 0x80
-            }
-            // Specjalne litery ukraińskie (Wielkie -> Małe)
-            else if (c2 == 0x84) { result += static_cast<char>(0xD1); result += static_cast<char>(0x94); } // Є -> є
-            else if (c2 == 0x86) { result += static_cast<char>(0xD1); result += static_cast<char>(0x96); } // І -> і
-            else if (c2 == 0x87) { result += static_cast<char>(0xD1); result += static_cast<char>(0x97); } // Ї -> ї
-            else if (c2 == 0x83) { result += static_cast<char>(0xD1); result += static_cast<char>(0x93); } // Ґ -> ґ
-            else {
-                // Inny znak z bloku 0xD0, którego nie modyfikujemy
-                result += static_cast<char>(c1);
-                result += static_cast<char>(c2);
-            }
-            ++i; // Przeskakujemy drugi bajt, bo został już przetworzony
-        }
-        else {
-            // Wszystkie inne znaki (w tym małe litery i znaki specjalne)
-            result += static_cast<char>(c1);
+        else if (b1 == 0xD0 && b2 == 0x84) { str[i] = 0xD1; str[i + 1] = 0x94; } 
+        else if (b1 == 0xD0 && b2 == 0x86) { str[i] = 0xD1; str[i + 1] = 0x96; } 
+        else if (b1 == 0xD0 && b2 == 0x87) { str[i] = 0xD1; str[i + 1] = 0x97; } 
+        else if (b1 == 0xD0 && b2 == 0x83) { str[i] = 0xD1; str[i + 1] = 0x93; } 
+        else if (b1 == 0xD0 && b2 >= 0x80 && b2 <= 0x8F) {
+            str[i + 1] = b2 + 0x10; 
         }
     }
-    return result;
+    return str;
 }
 
-// Dokończona funkcja usuwająca białe znaki (Trim) i wielkie litery
 std::string normalizeText(const std::string& str) {
-    std::string lower = toLowerUa(str);
-    
-    size_t first = lower.find_first_not_of(" \t\n\r");
+    size_t first = str.find_first_not_of(" \t\n\r");
     if (first == std::string::npos) return "";
-    
-    size_t last = lower.find_last_not_of(" \t\n\r");
-    return lower.substr(first, (last - first + 1));
-}
-
-
-        } else {
-            result += c;
-            lastWasSpace = false;
-        }
-    }
-    return result;
+    size_t last = str.find_last_not_of(" \t\n\r");
+    std::string result = str.substr(first, (last - first + 1));
+    return toLowerUa(result);
 }
 
 std::string decodeUnicode(const std::string& input) {
@@ -193,8 +158,8 @@ long long sendMessageAndGetId(const std::string& token, const std::string& chatI
     }
     std::string tempResFile = "send_res.txt";
     std::string cmd = "curl -s -X POST \"https://api.telegram.org/bot" + token +
-                    "/sendMessage\" -F \"chat_id=" + chatId +
-                    "\" -F \"text=<send_msg.txt\" > " + tempResFile;
+                      "/sendMessage\" -F \"chat_id=" + chatId +
+                      "\" -F \"text=<send_msg.txt\" > " + tempResFile;
     system(cmd.c_str());
 
     std::ifstream resFile(tempResFile, std::ios::binary);
@@ -213,41 +178,6 @@ long long sendMessageAndGetId(const std::string& token, const std::string& chatI
     remove(tempResFile.c_str());
     remove("send_msg.txt");
     return msgId;
-}
-
-void saveDeadline(const std::string& text) {
-    std::ofstream file("deadlines.txt", std::ios::app);
-    if (file.is_open()) {
-        file << text << "\n";
-        file.close();
-    }
-}
-
-std::string getDeadlinesList() {
-    std::ifstream file("deadlines.txt");
-    if (!file.is_open()) {
-        return "📭 Список дедлайнів поки що порожній.";
-    }
-    std::string result = "📌 Список поточних дедлайнів:\n\n";
-    std::string line;
-    int index = 1;
-    bool hasItems = false;
-    while (std::getline(file, line)) {
-        size_t first = line.find_first_not_of(" \t\n\r");
-        if (first != std::string::npos) {
-            size_t last = line.find_last_not_of(" \t\n\r");
-            std::string trimmedLine = line.substr(first, (last - first + 1));
-            if (!trimmedLine.empty()) {
-                result += std::to_string(index++) + ". " + trimmedLine + "\n";
-                hasItems = true;
-            }
-        }
-    }
-    file.close();
-    if (!hasItems) {
-        return "📭 Список дедлайнів поки що порожній.";
-    }
-    return result;
 }
 
 void getWeatherIconAndDesc(int code, std::string& icon, std::string& desc) {
@@ -452,9 +382,10 @@ int main() {
 
     std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
 
-    std::cout << "🤖 Бот «Живчик» запущено!" << std::endl;
+    std::cout << "🤖 Бот «Живчик» (Івано-Франківськ - повний день) запущено!" << std::endl;
 
-    long long currentOffset = -1;
+    long long currentOffset = 0; 
+    long long lastProcessedUpdateId = -1;
     long long activeChatIdForCron = 0;
 
     while (true) {
@@ -464,6 +395,7 @@ int main() {
         int currentMin = ltm->tm_min;
         int currentDay = ltm->tm_mday;
 
+        // Щоденна автоматична відправка погоди о 07:00 ранку
         if (currentHour == 7 && currentMin == 0 && lastSentDay != currentDay && activeChatIdForCron != 0) {
             lastSentDay = currentDay;
             std::string weatherReport = getFullDayWeather();
@@ -473,99 +405,54 @@ int main() {
 
         std::string content = execCurl("https://api.telegram.org/bot" + token + "/getUpdates?offset=" + std::to_string(currentOffset) + "&timeout=2");
 
-        if (content.empty() || content.find("\"result\":[]") != std::string::npos) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
-            continue;
-        }
+        if (!content.empty() && content.find("update_id") != std::string::npos) {
+            std::string currentUpdateIdStr = extractJsonValue(content, "update_id");
+            if (!currentUpdateIdStr.empty() && currentUpdateIdStr != "0") {
+                try {
+                    long long updateId = std::stoll(currentUpdateIdStr);
 
-        std::string currentUpdateIdStr = extractJsonValue(content, "update_id");
-        if (!currentUpdateIdStr.empty()) {
-            long long updateId = 0;
-            try {
-                updateId = std::stoll(currentUpdateIdStr);
-            } catch (...) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                continue;
-            }
-            
-            currentOffset = updateId + 1;
+                    if (updateId >= currentOffset && updateId != lastProcessedUpdateId) {
+                        lastProcessedUpdateId = updateId;
+                        currentOffset = updateId + 1;
 
-            size_t msgPos = content.find("\"message\":");
-            if (msgPos == std::string::npos) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                continue;
-            }
-            std::string messageBlock = content.substr(msgPos, 500);
+                        std::string rawMsgText = extractJsonValue(content, "text");
+                        std::string chatIdStr = extractChatId(content);
+                        if (!chatIdStr.empty()) {
+                            activeChatIdForCron = std::stoll(chatIdStr);
+                        }
 
-            std::string rawMsgText = extractJsonValue(messageBlock, "text");
-            std::string chatIdStr = extractChatId(messageBlock);
-            if (!chatIdStr.empty()) {
-                activeChatIdForCron = std::stoll(chatIdStr);
-            }
+                        std::string msgText = decodeUnicode(rawMsgText);
+                        std::string cleanText = normalizeText(msgText); 
 
-std::string msgText = decodeUnicode(rawMsgText);
-            std::string cleanText = normalizeText(msgText); 
+                        std::cout << "📩 Отримано: " << msgText << std::endl;
 
-            std::cout << "📩 Отримано (сирий): " << msgText << std::endl;
-            std::cout << "🧹 Нормалізовано: [" << cleanText << "]" << std::endl;
-
-            // Перевіряємо, чи починається текст із команди дедлайну (разом з можливими варіантами регістру)
-            // Нормалізований текст вже в нижньому регістрі, тому шукаємо "увести дедлайн"
-            if (cleanText.rfind("увести дедлайн", 0) == 0) {
-                std::string deadlineContent = "";
-                std::string target = "увести дедлайн";
-                size_t pos = cleanText.find(target);
-                if (pos != std::string::npos) {
-                    deadlineContent = cleanText.substr(pos + target.length());
-                }
-
-                // Очищаємо зайві пробіги зліва і справа від тексту дедлайну
-                size_t start = deadlineContent.find_first_not_of(" \t\n\r");
-                if (start != std::string::npos) {
-                    size_t end = deadlineContent.find_last_not_of(" \t\n\r");
-                    deadlineContent = deadlineContent.substr(start, (end - start + 1));
-                } else {
-                    deadlineContent = "";
-                }
-                
-                std::cout << "📝 Знайдено текст дедлайну: [" << deadlineContent << "]" << std::endl;
-
-                if (!deadlineContent.empty()) {
-                    saveDeadline(deadlineContent);
-                    sendMessageAndGetId(token, chatIdStr, "✅ Дедлайн успішно збережено!");
-                } else {
-                    sendMessageAndGetId(token, chatIdStr, "⚠️ Будь ласка, вкажіть текст дедлайну після команди.");
-                }
-            }
-            else if (cleanText == "старт" || cleanText == "/start") {
-                std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
-                                       "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
-                                       "📅 **погода завтра** — прогноз погоди на весь наступний день;\n"
-                                       "💻 **дистанційка** — посилання на дистанційне підключення до навчання (Zoom);\n"
-                                       "📌 **дедлайни** — показати список збережених дедлайнів;\n"
-                                       "✍️ **увести дедлайн [текст]** — додати новий дедлайн;\n"
-                                       "🌅 **добрий ранок** — привітатися з ботом;\n"
-                                       "ℹ️ **старт** — показати цей список команд.";
-                sendMessageAndGetId(token, chatIdStr, helpText);
-            }
-            else if (cleanText == "добрий ранок") {
-                sendMessageAndGetId(token, chatIdStr, "☀️ Доброго ранку! Гарного та продуктивного дня! 😊");
-            }
-            else if (cleanText == "погода завтра") {
-                std::string weatherReport = getTomorrowWeather();
-                sendMessageAndGetId(token, chatIdStr, weatherReport);
-            }
-            else if (cleanText == "дистанційка") {
-                std::string distText = "💻 Дистанційне навчання (Zoom)\n\n🔗 Посилання на дистанційне підключення до навчання:\nhttps://us02web.zoom.us/j/89606571415?pwd=fjpuGtJ8s0JP8YouXnuUx2o3iaQ5IC.1";
-                sendMessageAndGetId(token, chatIdStr, distText);
-            }
-            else if (cleanText == "дедлайни" || cleanText == "дедлайн") {
-                std::string list = getDeadlinesList();
-                sendMessageAndGetId(token, chatIdStr, list);
-            }
-            else if (cleanText == "погода") {
-                std::string weatherReport = getFullDayWeather();
-                sendMessageAndGetId(token, chatIdStr, weatherReport);
+                        // Перевірка команд
+                        if (cleanText.find("старт") == 0 || cleanText.find("/start") == 0) {
+                            std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
+                                                   "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
+                                                   "📅 **погода завтра** — прогноз погоди на весь наступний день;\n"
+                                                   "💻 **дистанційка** — посилання на дистанційне підключення до навчання (Zoom);\n"
+                                                   "🌅 **добрий ранок** — привітатися з ботом;\n"
+                                                   "ℹ️ **старт** — показати цей список команд.";
+                            sendMessageAndGetId(token, chatIdStr, helpText);
+                        }
+                        else if (cleanText.find("добрий ранок") != std::string::npos) {
+                            sendMessageAndGetId(token, chatIdStr, "☀️ Доброго ранку! Гарного та продуктивного дня! 😊");
+                        }
+                        else if (cleanText.find("погода завтра") != std::string::npos) {
+                            std::string weatherReport = getTomorrowWeather();
+                            sendMessageAndGetId(token, chatIdStr, weatherReport);
+                        }
+                        else if (cleanText.find("дистанційка") != std::string::npos) {
+                            std::string distText = "💻 Дистанційне навчання (Zoom)\n\n🔗 Посилання на дистанційне підключення до навчання:\nhttps://us02web.zoom.us/j/89606571415?pwd=fjpuGtJ8s0JP8YouXnuUx2o3iaQ5IC.1";
+                            sendMessageAndGetId(token, chatIdStr, distText);
+                        }
+                        else if (cleanText.find("погода") != std::string::npos) {
+                            std::string weatherReport = getFullDayWeather();
+                            sendMessageAndGetId(token, chatIdStr, weatherReport);
+                        }
+                    }
+                } catch (...) {}
             }
         }
 

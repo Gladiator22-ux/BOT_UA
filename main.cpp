@@ -217,7 +217,6 @@ std::string getDeadlinesList() {
     int index = 1;
     bool hasItems = false;
     while (std::getline(file, line)) {
-        // Видаляємо пробіли з рядка для перевірки
         size_t first = line.find_first_not_of(" \t\n\r");
         if (first != std::string::npos) {
             size_t last = line.find_last_not_of(" \t\n\r");
@@ -440,7 +439,6 @@ int main() {
     std::cout << "🤖 Бот «Живчик» запущено!" << std::endl;
 
     long long currentOffset = 0; 
-    long long lastProcessedUpdateId = -1;
     long long activeChatIdForCron = 0;
 
     while (true) {
@@ -461,90 +459,82 @@ int main() {
 
         if (!content.empty() && content.find("update_id") != std::string::npos) {
             std::string currentUpdateIdStr = extractJsonValue(content, "update_id");
-            if (!currentUpdateIdStr.empty() && currentUpdateIdStr != "0") {
-                try {
-                    long long updateId = std::stoll(currentUpdateIdStr);
+            if (!currentUpdateIdStr.empty()) {
+                long long updateId = std::stoll(currentUpdateIdStr);
+                
+                // Зсуваємо офсет одразу, щоб гарантовано не отримати цей update_id повторно
+                currentOffset = updateId + 1;
 
-                    if (updateId >= currentOffset && updateId != lastProcessedUpdateId) {
-                        lastProcessedUpdateId = updateId;
-                        currentOffset = updateId + 1;
+                // Витягуємо текст повідомлення з правильного блоку message
+                size_t msgPos = content.find("\"message\":");
+                std::string messageBlock = (msgPos != std::string::npos) ? content.substr(msgPos, 500) : content;
 
-                       // Витягуємо текст повідомлення з правильного блоку message
-                        size_t msgPos = content.find("\"message\":");
-                        std::string messageBlock = (msgPos != std::string::npos) ? content.substr(msgPos, 500) : content;
+                std::string rawMsgText = extractJsonValue(messageBlock, "text");
+                std::string chatIdStr = extractChatId(messageBlock);
+                if (!chatIdStr.empty()) {
+                    activeChatIdForCron = std::stoll(chatIdStr);
+                }
 
-                        std::string rawMsgText = extractJsonValue(messageBlock, "text");
-                        std::string chatIdStr = extractChatId(messageBlock);
-                        if (!chatIdStr.empty()) {
-                            activeChatIdForCron = std::stoll(chatIdStr);
-                        }
+                std::string msgText = decodeUnicode(rawMsgText);
+                std::string cleanText = normalizeText(msgText); 
 
-                        std::string msgText = decodeUnicode(rawMsgText);
-                        std::string cleanText = normalizeText(msgText); 
+                std::cout << "📩 Отримано: " << msgText << std::endl;
+                std::cout << "🧹 Нормалізовано: " << cleanText << std::endl;
 
-                        std::cout << "📩 Отримано: " << msgText << std::endl;
-                        std::cout << "🧹 Нормалізовано: " << cleanText << std::endl;
-
-                        // Перевірка команд
-                        if (cleanText.find("старт") == 0 || cleanText.find("/start") == 0) {
-                            std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
-                                                   "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
-                                                   "📅 **погода завтра** — прогноз погоди на весь наступний день;\n"
-                                                   "💻 **дистанційка** — посилання на дистанційне підключення до навчання (Zoom);\n"
-                                                   "📌 **дедлайни** — показати список збережених дедлайнів;\n"
-                                                   "✍️ **увести дедлайн [текст]** — додати новий дедлайн;\n"
-                                                   "🌅 **добрий ранок** — привітатися з ботом;\n"
-                                                   "ℹ️ **старт** — показати цей список команд.";
-                            sendMessageAndGetId(token, chatIdStr, helpText);
-                        }
-                        else if (cleanText.find("добрий ранок") != std::string::npos) {
-                            sendMessageAndGetId(token, chatIdStr, "☀️ Доброго ранку! Гарного та продуктивного дня! 😊");
-                        }
-                        else if (cleanText.find("погода завтра") != std::string::npos) {
-                            std::string weatherReport = getTomorrowWeather();
-                            sendMessageAndGetId(token, chatIdStr, weatherReport);
-                        }
-                        else if (cleanText.find("дистанційка") != std::string::npos) {
-                            std::string distText = "💻 Дистанційне навчання (Zoom)\n\n🔗 Посилання на дистанційне підключення до навчання:\nhttps://us02web.zoom.us/j/89606571415?pwd=fjpuGtJ8s0JP8YouXnuUx2o3iaQ5IC.1";
-                            sendMessageAndGetId(token, chatIdStr, distText);
-                        }
-                        else if (cleanText == "дедлайни" || cleanText == "дедлайн") {
-                            std::string list = getDeadlinesList();
-                            sendMessageAndGetId(token, chatIdStr, list);
-                        }
-                        else if (cleanText.find("увести дедлайн") == 0) {
-                            std::string deadlineContent = "";
-                            
-                            // Шукаємо ключову фразу без урахування регістру в оригінальному тексті
-                            std::string target = "увести дедлайн";
-                            size_t pos = cleanText.find(target);
-                            if (pos != std::string::npos) {
-                                // Вирізаємо все, що йде після "увести дедлайн" у нормалізованому тексті
-                                deadlineContent = cleanText.substr(pos + target.length());
-                            }
-
-                            // Чистимо від зайвих пробілів на початку/в кінці
-                            size_t start = deadlineContent.find_first_not_of(" \t\n\r");
-                            if (start != std::string::npos) {
-                                size_t end = deadlineContent.find_last_not_of(" \t\n\r");
-                                deadlineContent = deadlineContent.substr(start, (end - start + 1));
-                            } else {
-                                deadlineContent = "";
-                            }
-                            
-                            if (!deadlineContent.empty()) {
-                                saveDeadline(deadlineContent);
-                                sendMessageAndGetId(token, chatIdStr, "✅ Дедлайн успішно збережено!");
-                            } else {
-                                sendMessageAndGetId(token, chatIdStr, "⚠️ Будь ласка, вкажіть текст дедлайну після команди.");
-                            }
-                        }
-                        else if (cleanText.find("погода") != std::string::npos) {
-                            std::string weatherReport = getFullDayWeather();
-                            sendMessageAndGetId(token, chatIdStr, weatherReport);
-                        }
+                // Перевірка команд
+                if (cleanText.find("старт") == 0 || cleanText.find("/start") == 0) {
+                    std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
+                                           "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
+                                           "📅 **погода завтра** — прогноз погоди на весь наступний день;\n"
+                                           "💻 **дистанційка** — посилання на дистанційне підключення до навчання (Zoom);\n"
+                                           "📌 **дедлайни** — показати список збережених дедлайнів;\n"
+                                           "✍️ **увести дедлайн [текст]** — додати новий дедлайн;\n"
+                                           "🌅 **добрий ранок** — привітатися з ботом;\n"
+                                           "ℹ️ **старт** — показати цей список команд.";
+                    sendMessageAndGetId(token, chatIdStr, helpText);
+                }
+                else if (cleanText.find("добрий ранок") != std::string::npos) {
+                    sendMessageAndGetId(token, chatIdStr, "☀️ Доброго ранку! Гарного та продуктивного дня! 😊");
+                }
+                else if (cleanText.find("погода завтра") != std::string::npos) {
+                    std::string weatherReport = getTomorrowWeather();
+                    sendMessageAndGetId(token, chatIdStr, weatherReport);
+                }
+                else if (cleanText.find("дистанційка") != std::string::npos) {
+                    std::string distText = "💻 Дистанційне навчання (Zoom)\n\n🔗 Посилання на дистанційне підключення до навчання:\nhttps://us02web.zoom.us/j/89606571415?pwd=fjpuGtJ8s0JP8YouXnuUx2o3iaQ5IC.1";
+                    sendMessageAndGetId(token, chatIdStr, distText);
+                }
+                else if (cleanText == "дедлайни" || cleanText == "дедлайн") {
+                    std::string list = getDeadlinesList();
+                    sendMessageAndGetId(token, chatIdStr, list);
+                }
+                else if (cleanText.find("увести дедлайн") == 0) {
+                    std::string deadlineContent = "";
+                    std::string target = "увести дедлайн";
+                    size_t pos = cleanText.find(target);
+                    if (pos != std::string::npos) {
+                        deadlineContent = cleanText.substr(pos + target.length());
                     }
-                } catch (...) {}
+
+                    size_t start = deadlineContent.find_first_not_of(" \t\n\r");
+                    if (start != std::string::npos) {
+                        size_t end = deadlineContent.find_last_not_of(" \t\n\r");
+                        deadlineContent = deadlineContent.substr(start, (end - start + 1));
+                    } else {
+                        deadlineContent = "";
+                    }
+                    
+                    if (!deadlineContent.empty()) {
+                        saveDeadline(deadlineContent);
+                        sendMessageAndGetId(token, chatIdStr, "✅ Дедлайн успішно збережено!");
+                    } else {
+                        sendMessageAndGetId(token, chatIdStr, "⚠️ Будь ласка, вкажіть текст дедлайну після команди.");
+                    }
+                }
+                else if (cleanText.find("погода") != std::string::npos) {
+                    std::string weatherReport = getFullDayWeather();
+                    sendMessageAndGetId(token, chatIdStr, weatherReport);
+                }
             }
         }
 

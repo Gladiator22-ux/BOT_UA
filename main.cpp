@@ -33,7 +33,8 @@ std::string execCurl(const std::string& url) {
     return result;
 }
 
-std::string cleanInput(const std::string& str) {
+// Надійна нормалізація тексту: прибирає пробіли/табуляції ТІЛЬКИ на початку і в кінці, переводить у нижній регістр
+std::string normalizeText(const std::string& str) {
     size_t first = str.find_first_not_of(" \t\n\r");
     if (first == std::string::npos) return "";
     size_t last = str.find_last_not_of(" \t\n\r");
@@ -294,7 +295,7 @@ int main() {
                     }
 
                     std::string msgText = decodeUnicode(rawMsgText);
-                    std::string cleanText = cleanInput(msgText); 
+                    std::string cleanText = normalizeText(msgText); 
                     std::string lowerRawMsg = toLower(msgText);
 
                     std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
@@ -324,7 +325,7 @@ int main() {
 
                         size_t firstValid = cityArg.find_first_not_of(" :\t\n\r");
                         if (firstValid != std::string::npos) {
-                            currentCity = cleanInput(cityArg.substr(firstValid));
+                            currentCity = normalizeText(cityArg.substr(firstValid));
                             if (!currentCity.empty()) {
                                 currentCity[0] = toupper(currentCity[0]);
                             }

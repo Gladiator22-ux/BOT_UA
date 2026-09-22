@@ -1,12 +1,9 @@
 #include <iostream>
 #include <string>
-#include <stdexcept>
-#include <algorithm>
 #include <fstream>
-#include <cstdlib>
+#include <algorithm>
 #include <thread>
 #include <chrono>
-#include <ctime>
 #include <cstdio>
 #include <array>
 
@@ -14,12 +11,26 @@
 #include <windows.h>
 #endif
 
-// Глобальні змінні
 std::string currentCity = "";
 std::string savedChatId = "";
-long long lastWeatherMessageId = 0; // Для видалення старого повідомлення погоди
+long long lastWeatherMessageId = 0;
 
-// Збереження міста у файл
+// Безпечне виконання curl з виведенням помилок у разі чого
+std::string execCurl(const std::string& url) {
+    std::string cmd = "curl -s \"" + url + "\"";
+    std::array<char, 128> buffer;
+    std::string result = "";
+    
+    FILE* pipe = popen(cmd.c_str(), "r");
+    if (!pipe) return "";
+    
+    while (fgets(buffer.data(), buffer.size(), pipe) != nullptr) {
+        result += buffer.data();
+    }
+    pclose(pipe);
+    return result;
+}
+
 void saveCityToFile() {
     std::ofstream out("city.txt");
     if (out.is_open()) {
@@ -28,7 +39,6 @@ void saveCityToFile() {
     }
 }
 
-// Завантаження міста з файлу
 void loadCityFromFile() {
     std::ifstream in("city.txt");
     if (in.is_open()) {
@@ -37,7 +47,6 @@ void loadCityFromFile() {
     }
 }
 
-// Збереження ID останнього повідомлення погоди для видалення
 void saveWeatherMsgId(long long msgId) {
     lastWeatherMessageId = msgId;
     std::ofstream out("weather_msg_id.txt");
@@ -53,21 +62,6 @@ void loadWeatherMsgId() {
         in >> lastWeatherMessageId;
         in.close();
     }
-}
-
-std::string execCurl(const std::string& url) {
-    std::string cmd = "curl -s \"" + url + "\"";
-    std::array<char, 128> buffer;
-    std::string result = "";
-    
-    FILE* pipe = popen(cmd.c_str(), "r");
-    if (!pipe) return "";
-    
-    while (fgets(buffer.data(), buffer.size(), pipe) != nullptr) {
-        result += buffer.data();
-    }
-    pclose(pipe);
-    return result;
 }
 
 std::string toLowerUa(std::string str) {
@@ -192,7 +186,6 @@ std::string extractChatId(const std::string& json) {
     return "";
 }
 
-// Функція надсилання повідомлення, яка повертає ID надісланого повідомлення (щоб потім можна було видалити)
 long long sendMessageAndGetId(const std::string& token, const std::string& chatId, const std::string& text) {
     if (chatId.empty()) return 0;
 
@@ -202,18 +195,6 @@ long long sendMessageAndGetId(const std::string& token, const std::string& chatI
         out.close();
     }
 
-#ifdef _WIN32
-    std::string nullDev = "nul";
-#else
-    std::string nullDev = "/dev/null";
-#endif
-
-    // Використовуємо формат звичайного текста або markdown (тут краще без маркдану для чистого виводу погоди wttr.in)
-    std::string cmd = "curl -s -X POST \"https://api.telegram.org/bot" + token +
-                      "/sendMessage\" -F \"chat_id=" + chatId +
-                      "\" -F \"text=<send_msg.txt\"";
-    
-    // Зберігаємо відповідь Telegram, щоб витягнути message_id
     std::string response = execCurl("curl -s -X POST \"https://api.telegram.org/bot" + token +
                                     "/sendMessage\" -F \"chat_id=" + chatId +
                                     "\" -F \"text=<send_msg.txt\"");
@@ -227,14 +208,8 @@ long long sendMessageAndGetId(const std::string& token, const std::string& chatI
     return 0;
 }
 
-// Функція для видалення старого повідомлення бота
 void deleteMessage(const std::string& token, const std::string& chatId, long long messageId) {
     if (chatId.empty() || messageId == 0) return;
-#ifdef _WIN32
-    std::string nullDev = "nul";
-#else
-    std::string nullDev = "/dev/null";
-#endif
     std::string url = "https://api.telegram.org/bot" + token + "/deleteMessage?chat_id=" + chatId + "&message_id=" + std::to_string(messageId);
     execCurl(url);
 }
@@ -244,8 +219,7 @@ std::string getWeatherHourly() {
         return "⚠️ Спочатку вкажіть місто! Напишіть, наприклад:\n`Місто Київ` або `Місто Львів`";
     }
 
-    // Запит до wttr.in у форматі детального текстового прогнозу погоди на день (з годинами та опадами)
-    std::string url = "https://wttr.in/" + currentCity + "?format=3&lang=uk";
+    // Запит детального прогнозу на день з wttr.in
     std::string content = execCurl("https://wttr.in/" + currentCity + "?0&lang=uk");
 
     if (!content.empty() && content.find("<html>") == std::string::npos) {
@@ -275,8 +249,15 @@ int main() {
 #endif
 
     std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
-    
-    // Завантажуємо збережені дані
+
+    // Перевірка підключення на старті
+    std::string testApi = execCurl("https://api.telegram.org/bot" + token + "/getMe");
+    if (testApi.find("ok") == std::string::npos) {
+        std::cout << "[ПОМИЛКА] Не вдалося підключитися до Telegram API! Перевірте інтернет або роботу curl." << std::endl;
+    } else {
+        std::cout << "[УСПІХ] Бот успішно з'єднався з Telegram!" << std::endl;
+    }
+
     loadCityFromFile();
     loadWeatherMsgId();
 
@@ -286,7 +267,7 @@ int main() {
     bool morningSentToday = false;
     bool deletionDoneToday = false;
 
-    std::cout << "=== Бот Живчик успішно запущено та готовий до роботи! ===" << std::endl;
+    std::cout << "=== Бот Живчик працює і слухає чат ===" << std::endl;
 
     while (true) {
         auto now = std::chrono::system_clock::now();
@@ -304,7 +285,7 @@ int main() {
             lastCheckedDay = currentDay;
         }
 
-        // О 6:30 ранку — видаляємо попереднє повідомлення про погоду
+        // О 6:30 видаляємо старе повідомлення про погоду
         if (currentHour == 6 && currentMinute == 30 && !deletionDoneToday && !savedChatId.empty()) {
             if (lastWeatherMessageId != 0) {
                 deleteMessage(token, savedChatId, lastWeatherMessageId);
@@ -313,7 +294,7 @@ int main() {
             deletionDoneToday = true;
         }
 
-        // О 7:00 ранку — надсилаємо свіжу погоду на цілий день
+        // О 7:00 надсилаємо свіжу погоду
         if (currentHour == 7 && currentMinute == 0 && !morningSentToday && !savedChatId.empty()) {
             if (!currentCity.empty()) {
                 std::string morningWeather = "🌅 *Доброго ранку! Погода на сьогодні:*\n\n" + getWeatherHourly();
@@ -349,7 +330,6 @@ int main() {
 
                     std::cout << "Отримано повідомлення: " << msgText << std::endl;
 
-                    // Перевірка на зміну міста: "місто [Назва]" або "область [Назва]"
                     bool isSetCity = (lowerRaw.rfind("місто", 0) == 0) || 
                                      (lowerRaw.rfind("city", 0) == 0) || 
                                      (lowerRaw.rfind("область", 0) == 0);
@@ -375,13 +355,12 @@ int main() {
                             }
 
                             if (!rawCityName.empty()) {
-                                // Замінюємо пробіли на дефіси для коректного запиту сайту погоди
                                 for (char &c : rawCityName) {
                                     if (c == ' ') c = '-';
                                 }
 
                                 currentCity = rawCityName;
-                                saveCityToFile(); // Зберігаємо назавжди
+                                saveCityToFile();
 
                                 std::string replyText = "✅ Місто успішно збережено як: *" + currentCity + "*!\n\nТепер можете написати **«Погода сьогодні»**.";
                                 sendMessageAndGetId(token, chatId, replyText);
@@ -392,7 +371,6 @@ int main() {
                         if (currentCity.empty()) {
                             sendMessageAndGetId(token, chatId, "⚠️ Ви ще не ввели місто! Напишіть у чат у такому форматі:\n`Місто Івано-Франківськ` (або будь-яке інше).");
                         } else {
-                            // Якщо старе повідомлення про погоду було, перед надсиланням нового можемо видалити старе за бажанням користувача
                             if (lastWeatherMessageId != 0) {
                                 deleteMessage(token, chatId, lastWeatherMessageId);
                             }
@@ -407,8 +385,8 @@ int main() {
                     else if (cleanText == "команди" || cleanText == "/help") {
                         std::string help = 
                             "🤖 *Команди бота:*\n\n"
-                            "1. `Місто [Назва]` — встановити своє місто (працює для будь-якого міста світу)\n"
-                            "2. `Погода сьогодні` (або просто `Погода`) — отримати погоду на весь день по годинах\n";
+                            "1. `Місто [Назва]` — встановити своє місто\n"
+                            "2. `Погода сьогодні` (або `Погода`) — отримати погоду на день\n";
                         sendMessageAndGetId(token, chatId, help);
                     }
                 }

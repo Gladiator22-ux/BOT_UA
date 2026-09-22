@@ -14,8 +14,9 @@
 #include <windows.h>
 #endif
 
-std::string currentCity = "";
-bool isCitySet = false;
+// За замовчуванням встановимо місто "Ivano-Frankivsk", щоб погода працювала одразу без зайвих попереджень
+std::string currentCity = "Ivano-Frankivsk";
+bool isCitySet = true;
 
 // Функція для виконання curl запиту через popen
 std::string execCurl(const std::string& url) {
@@ -43,14 +44,13 @@ std::string toLowerUa(std::string str) {
         unsigned char b1 = str[i];
         unsigned char b2 = str[i + 1];
 
-        // А-Я -> а-я
         if (b1 == 0xD0 && b2 >= 0x90 && b2 <= 0xAF) {
             str[i + 1] = b2 + 0x20;
         }
-        else if (b1 == 0xD0 && b2 == 0x84) { str[i] = 0xD1; str[i + 1] = 0x94; } // Є -> є
-        else if (b1 == 0xD0 && b2 == 0x86) { str[i] = 0xD1; str[i + 1] = 0x96; } // І -> і
-        else if (b1 == 0xD0 && b2 == 0x87) { str[i] = 0xD1; str[i + 1] = 0x97; } // Ї -> ї
-        else if (b1 == 0xD0 && b2 == 0x83) { str[i] = 0xD1; str[i + 1] = 0x93; } // Ґ -> ґ
+        else if (b1 == 0xD0 && b2 == 0x84) { str[i] = 0xD1; str[i + 1] = 0x94; } 
+        else if (b1 == 0xD0 && b2 == 0x86) { str[i] = 0xD1; str[i + 1] = 0x96; } 
+        else if (b1 == 0xD0 && b2 == 0x87) { str[i] = 0xD1; str[i + 1] = 0x97; } 
+        else if (b1 == 0xD0 && b2 == 0x83) { str[i] = 0xD1; str[i + 1] = 0x93; } 
         else if (b1 == 0xD0 && b2 >= 0x80 && b2 <= 0x8F) {
             str[i + 1] = b2 + 0x10; 
         }
@@ -58,13 +58,11 @@ std::string toLowerUa(std::string str) {
     return str;
 }
 
-// Надійна нормалізація тексту: прибирає зайві пробіли та переводить у нижній регістр
 std::string normalizeText(const std::string& str) {
     size_t first = str.find_first_not_of(" \t\n\r");
     if (first == std::string::npos) return "";
     size_t last = str.find_last_not_of(" \t\n\r");
     std::string result = str.substr(first, (last - first + 1));
-
     return toLowerUa(result);
 }
 
@@ -211,10 +209,11 @@ void sendLocalPhoto(const std::string& token, const std::string& chatId, const s
 }
 
 std::string getWeatherFull(bool isTomorrow = false) {
-    if (!isCitySet || currentCity.empty()) {
-        return "⚠️ *Місто не встановлено!*\n\nНадішліть назву у форматі:\n`місто Київ` або `область Івано-Франківська`";
+    if (currentCity.empty()) {
+        currentCity = "Ivano-Frankivsk";
     }
 
+    // Запит до wttr.in з українською мовою та форматуванням
     std::string url = "https://wttr.in/" + currentCity + "?format=Година:+%T\\nПогода:+%C\\nТемпература:+%t\\nВітер:+%w\\nОпади:+%p\\n---%0A&lang=uk";
     std::string content = execCurl(url);
 
@@ -286,7 +285,7 @@ int main() {
             lastCheckedDay = currentDay;
         }
 
-        if (currentHour == 7 && currentMinute == 0 && !morningSentToday && !savedChatId.empty() && isCitySet) {
+        if (currentHour == 7 && currentMinute == 0 && !morningSentToday && !savedChatId.empty()) {
             std::string morningReport = "🌅 *Доброго ранку!*\n\n" + getWeatherFull(false) + 
                                         "\n\n" + getDeadlinesFromFile();
             sendMessage(token, savedChatId, morningReport);
@@ -332,6 +331,7 @@ int main() {
                     bool isWeatherToday  = (cleanText == "погода сьогодні");
                     bool isWeatherTomorrow = (cleanText == "погода завтра");
                     
+                    // Перевірка префіксів для зміни міста/області
                     bool isSetCity = (lowerRaw.rfind("місто", 0) == 0) || 
                                      (lowerRaw.rfind("city", 0) == 0) || 
                                      (lowerRaw.rfind("область", 0) == 0);
@@ -350,16 +350,18 @@ int main() {
                                 rawCityName = rawCityName.substr(0, lastValid + 1);
                             }
 
-                            currentCity = rawCityName;
-                            if (!currentCity.empty()) {
-                                currentCity[0] = toupper(currentCity[0]);
+                            // Для коректного запиту на сервіс замінюємо пробіли на знаки плюс (наприклад, "Івано Франківськ" -> "Ivano-Frankivsk" або "Ivano_Frankivsk")
+                            // Альтернативно wttr.in добре розуміє англійську транслітерацію або англійські назви. 
+                            // Щоб "Івано Франківськ" спрацював, замінимо пробіли на дефіси або підкреслення:
+                            for (char &c : rawCityName) {
+                                if (c == ' ') c = '-';
                             }
+
+                            currentCity = rawCityName;
                             isCitySet = true;
                             
-                            std::string replyText = "✅ Локацію змінено на: *" + currentCity + "*\n\n" + getWeatherFull(false);
+                            std::string replyText = "✅ Локацію змінено!\n\n" + getWeatherFull(false);
                             sendMessage(token, chatId, replyText);
-                        } else {
-                            sendMessage(token, chatId, "⚠️ Будь ласка, вкажіть назву після слова місто/область (наприклад: `місто Київ` або `область Львівська`).");
                         }
                     }
                     else if (isWeatherToday) {
@@ -402,7 +404,6 @@ int main() {
                         sendMessage(token, chatId, "Добрий ранок! Бажаю продуктивного дня! ☕️");
                     }
                     else if (isIntro) {
-                        // ВИПРАВЛЕНО: додано token для коректного виклику sendMessage
                         sendMessage(token, chatId, "Привіт! Я ваш телеграм-бот Живчик, створений на C++!");
                     }
                     else if (isSlava) {

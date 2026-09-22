@@ -12,39 +12,7 @@
 #include <windows.h>
 #endif
 
-std::string currentCity = "івано-франківськ"; // Дефолтне місто
-
-struct CityInfo {
-    std::string key;
-    std::string displayName;
-    double lat;
-    double lon;
-};
-
-// База міст для уникнення проблем з кодуванням кирилиці в Windows curl
-CityInfo knownCities[] = {
-    {"івано-франківськ", "Івано-Франківськ (Івано-Франківський район)", 48.9226, 24.7111},
-    {"львів", "Львів (Львівський район)", 49.8397, 24.0297},
-    {"київ", "Київ (Київська міська рада)", 50.4501, 30.5234},
-    {"тернопіль", "Тернопіль (Тернопільський район)", 49.5535, 25.5948},
-    {"чернівці", "Чернівці (Чернівецький район)", 48.2921, 25.9358},
-    {"ужгород", "Ужгород (Ужгородський район)", 48.6208, 22.2879},
-    {"луцьк", "Луцьк (Луцький район)", 50.7472, 25.3254},
-    {"рівне", "Рівне (Рівненський район)", 50.6199, 26.2516},
-    {"хмельницький", "Хмельницький (Хмельницький район)", 49.4444, 26.9770},
-    {"житомир", "Житомир (Житомирський район)", 50.2547, 28.6587},
-    {"вінниця", "Вінниця (Вінницький район)", 49.2331, 28.4682},
-    {"одеса", "Одеса (Одеський район)", 46.4825, 30.7233},
-    {"харків", "Харків (Харківський район)", 49.9935, 36.2304},
-    {"дніпро", "Дніпро (Дніпровський район)", 48.4647, 35.0462},
-    {"запоріжжя", "Запоріжжя (Запорізький район)", 47.8388, 35.1396},
-    {"полтава", "Полтава (Полтавський район)", 49.5883, 34.5514},
-    {"черкаси", "Черкаси (Черкаський район)", 49.4444, 32.0598},
-    {"чернігів", "Чернігів (Чернігівський район)", 51.4982, 31.2893},
-    {"суми", "Суми (Сумський район)", 50.9077, 34.7981},
-    {"миколаїв", "Миколаїв (Миколаївський район)", 46.9750, 31.9946},
-    {"херсон", "Херсон (Сумський район)", 46.6354, 32.6169}
-};
+std::string currentCity = "івано-франківськ";
 
 std::string execCurl(const std::string& url) {
     std::string tempFilename = "curl_temp_" + std::to_string(rand()) + ".txt";
@@ -242,26 +210,45 @@ std::string getArrayElement(const std::string& json, const std::string& arrayKey
     return json.substr(start, end - start);
 }
 
-// Формування звіту погоди за запитом
+// Універсальний пошук через API геолокації для будь-якого міста чи села
 std::string getDetailedWeather(std::string cityNameInput) {
-    std::string searchKey = toLowerUa(cityNameInput);
-    
-    // Очищаємо від зайвих пробілів
+    std::string searchKey = cityNameInput;
     searchKey.erase(0, searchKey.find_first_not_of(" \t\n\r"));
     searchKey.erase(searchKey.find_last_not_of(" \t\n\r") + 1);
 
-    double lat = 48.9226;
-    double lon = 24.7111;
-    std::string fullCityName = "Івано-Франківськ (Івано-Франківський район)";
+    double lat = 0;
+    double lon = 0;
+    std::string fullPlaceName = searchKey;
+    bool found = false;
 
-    // Шукаємо в базі
-    for (int i = 0; i < sizeof(knownCities) / sizeof(knownCities[0]); ++i) {
-        if (knownCities[i].key == searchKey) {
-            lat = knownCities[i].lat;
-            lon = knownCities[i].lon;
-            fullCityName = knownCities[i].displayName;
-            break;
+    // Формуємо URL для запиту до геокодера Open-Meteo (підтримує тисячі сіл та містечок в Україні)
+    std::string geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=" + searchKey + "&count=5&language=uk&format=json";
+    std::string geoResp = execCurl(geoUrl);
+
+    if (geoResp.find("latitude") != std::string::npos) {
+        // Витягуємо першу знайдену локацію
+        std::string latStr = extractJsonValue(geoResp, "latitude");
+        std::string lonStr = extractJsonValue(geoResp, "longitude");
+        std::string nameStr = extractJsonValue(geoResp, "name");
+        std::string adminStr = extractJsonValue(geoResp, "admin1"); // Область
+
+        if (!latStr.empty() && !lonStr.empty()) {
+            try {
+                lat = std::stod(latStr);
+                lon = std::stod(lonStr);
+                if (!nameStr.empty()) {
+                    fullPlaceName = decodeUnicode(nameStr);
+                    if (!adminStr.empty()) {
+                        fullPlaceName += " (" + decodeUnicode(adminStr) + " обл.)";
+                    }
+                }
+                found = true;
+            } catch(...) {}
         }
+    }
+
+    if (!found) {
+        return "❌ Не вдалося знайти населений пункт: *" + cityNameInput + "*. Перевірте правильність написання.";
     }
 
     std::string url = "https://api.open-meteo.com/v1/forecast?latitude=" + std::to_string(lat) + 
@@ -301,7 +288,7 @@ std::string getDetailedWeather(std::string cityNameInput) {
     char dateBuffer[20];
     strftime(dateBuffer, sizeof(dateBuffer), "%d.%m.%Y", ltm);
 
-    std::string result = "Погода " + fullCityName + ", " + std::string(dateBuffer) + "\n\n";
+    std::string result = "Погода: " + fullPlaceName + ", " + std::string(dateBuffer) + "\n\n";
     result += "Поточна\n";
     result += curIcon + " +" + tempCur + "°C (Відчувається як +" + appTemp + "°C)\n";
     result += curDesc + "\n";
@@ -314,7 +301,6 @@ std::string getDetailedWeather(std::string cityNameInput) {
     
     result += "Денна\n";
 
-    // Виводимо прогноз на найближчі 3 години
     for (int i = 1; i <= 3; ++i) {
         int targetHour = (currentHour + i) % 24;
         std::string hourStr = (targetHour < 10 ? "0" : "") + std::to_string(targetHour) + ":00";
@@ -357,7 +343,7 @@ int main() {
     std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
     loadCityFromFile();
 
-    std::cout << "🤖 Бот «Живчик» працює і готовий надсилати погоду!" << std::endl;
+    std::cout << "🤖 Бот «Живчик» працює і готовий шукати будь-які села та міста!" << std::endl;
 
     long long currentOffset = 0; 
     long long lastProcessedUpdateId = -1;
@@ -391,23 +377,27 @@ int main() {
                             if (spacePos != std::string::npos) {
                                 currentCity = msgText.substr(spacePos + 1);
                                 saveCityToFile();
-                                sendMessage(token, chatId, "✅ Місто успішно збережено: *" + currentCity + "*!\nТепер напиши просто *«Погода»* або *«Погода сьогодні»*.");
+                                sendMessage(token, chatId, "✅ Село/місто успішно збережено: *" + currentCity + "*!\nТепер напиши просто *«Погода»*.");
                             }
                         }
                         else if (isWeather) {
                             std::string targetCity = currentCity;
                             
-                            // Якщо користувач написав "Погода Івано-Франківськ", витягуємо назву міста
                             size_t spacePos = msgText.find(' ');
                             if (spacePos != std::string::npos && cleanText.length() > 6) {
                                 std::string arg = msgText.substr(spacePos + 1);
-                                // Відсікаємо слово "сьогодні", якщо воно йде після "погода"
                                 std::string argLower = toLowerUa(arg);
-                                if (argLower.find("сьогодні") == std::string::npos && argLower.find("завтра") == std::string::npos) {
+                                
+                                if (argLower != "сьогодні" && argLower != "завтра" && argLower.rfind("сьогодні", 0) != 0) {
+                                    size_t todayPos = argLower.find(" сьогодні");
+                                    if (todayPos != std::string::npos) {
+                                        arg = arg.substr(0, todayPos);
+                                    }
                                     targetCity = arg;
                                 }
                             }
 
+Server response:
                             std::string weatherReport = getDetailedWeather(targetCity);
                             sendMessage(token, chatId, weatherReport);
                         }

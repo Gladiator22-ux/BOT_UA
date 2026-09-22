@@ -210,7 +210,6 @@ std::string getArrayElement(const std::string& json, const std::string& arrayKey
     return json.substr(start, end - start);
 }
 
-// Універсальний пошук через API геолокації для будь-якого міста чи села
 std::string getDetailedWeather(std::string cityNameInput) {
     std::string searchKey = cityNameInput;
     searchKey.erase(0, searchKey.find_first_not_of(" \t\n\r"));
@@ -221,16 +220,14 @@ std::string getDetailedWeather(std::string cityNameInput) {
     std::string fullPlaceName = searchKey;
     bool found = false;
 
-    // Формуємо URL для запиту до геокодера Open-Meteo (підтримує тисячі сіл та містечок в Україні)
     std::string geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=" + searchKey + "&count=5&language=uk&format=json";
     std::string geoResp = execCurl(geoUrl);
 
     if (geoResp.find("latitude") != std::string::npos) {
-        // Витягуємо першу знайдену локацію
         std::string latStr = extractJsonValue(geoResp, "latitude");
         std::string lonStr = extractJsonValue(geoResp, "longitude");
         std::string nameStr = extractJsonValue(geoResp, "name");
-        std::string adminStr = extractJsonValue(geoResp, "admin1"); // Область
+        std::string adminStr = extractJsonValue(geoResp, "admin1");
 
         if (!latStr.empty() && !lonStr.empty()) {
             try {
@@ -397,7 +394,6 @@ int main() {
                                 }
                             }
 
-Server response:
                             std::string weatherReport = getDetailedWeather(targetCity);
                             sendMessage(token, chatId, weatherReport);
                         }

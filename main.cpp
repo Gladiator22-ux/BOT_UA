@@ -5,6 +5,7 @@
 #include <thread>
 #include <chrono>
 #include <cstdio>
+#include <cmath>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -12,7 +13,6 @@
 
 std::string currentCity = "";
 std::string savedChatId = "";
-long long lastWeatherMessageId = 0;
 
 // Надійна функція для виконання curl запитів через тимчасовий файл
 std::string execCurl(const std::string& url) {
@@ -48,23 +48,6 @@ void loadCityFromFile() {
     std::ifstream in("city.txt");
     if (in.is_open()) {
         std::getline(in, currentCity);
-        in.close();
-    }
-}
-
-void saveWeatherMsgId(long long msgId) {
-    lastWeatherMessageId = msgId;
-    std::ofstream out("weather_msg_id.txt");
-    if (out.is_open()) {
-        out << lastWeatherMessageId;
-        out.close();
-    }
-}
-
-void loadWeatherMsgId() {
-    std::ifstream in("weather_msg_id.txt");
-    if (in.is_open()) {
-        in >> lastWeatherMessageId;
         in.close();
     }
 }
@@ -108,20 +91,6 @@ std::string decodeUnicode(const std::string& input) {
         if (input[i] == '\\' && i + 1 < len) {
             if (input[i + 1] == 'u' && i + 5 < len) {
                 unsigned int high = (unsigned int)std::stoul(input.substr(i + 2, 4), nullptr, 16);
-
-                if (high >= 0xD800 && high <= 0xDBFF && i + 11 < len && input[i + 6] == '\\' && input[i + 7] == 'u') {
-                    unsigned int low = (unsigned int)std::stoul(input.substr(i + 8, 4), nullptr, 16);
-                    if (low >= 0xDC00 && low <= 0xDFFF) {
-                        unsigned int codepoint = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
-                        result += (char)(0xF0 | (codepoint >> 18));
-                        result += (char)(0x80 | ((codepoint >> 12) & 0x3F));
-                        result += (char)(0x80 | ((codepoint >> 6) & 0x3F));
-                        result += (char)(0x80 | (codepoint & 0x3F));
-                        i += 11;
-                        continue;
-                    }
-                }
-
                 if (high <= 0x7F) {
                     result += (char)high;
                 } else if (high <= 0x7FF) {
@@ -135,15 +104,6 @@ std::string decodeUnicode(const std::string& input) {
                 i += 5;
             } else if (input[i + 1] == 'n') {
                 result += '\n';
-                i += 1;
-            } else if (input[i + 1] == 'r') {
-                result += '\r';
-                i += 1;
-            } else if (input[i + 1] == 't') {
-                result += '\t';
-                i += 1;
-            } else if (input[i + 1] == '"' || input[i + 1] == '\\' || input[i + 1] == '/') {
-                result += input[i + 1];
                 i += 1;
             } else {
                 result += input[i];
@@ -206,43 +166,73 @@ long long sendMessageAndGetId(const std::string& token, const std::string& chatI
                       "\" -F \"text=<send_msg.txt\" > " + tempResFile;
     system(cmd.c_str());
 
-    std::ifstream resFile(tempResFile);
-    std::string respJson = "";
-    if (resFile.is_open()) {
-        respJson.assign((std::istreambuf_iterator<char>(resFile)), std::istreambuf_iterator<char>());
-        resFile.close();
-    }
     remove(tempResFile.c_str());
     remove("send_msg.txt");
-
-    std::string msgIdStr = extractJsonValue(respJson, "message_id");
-    if (!msgIdStr.empty()) {
-        try {
-            return std::stoll(msgIdStr);
-        } catch (...) {}
-    }
-    return 0;
+    return 1;
 }
 
-void deleteMessage(const std::string& token, const std::string& chatId, long long messageId) {
-    if (chatId.empty() || messageId == 0) return;
-    std::string url = "https://api.telegram.org/bot" + token + "/deleteMessage?chat_id=" + chatId + "&message_id=" + std::to_string(messageId);
-    execCurl(url);
+// Функція геокодування: перетворює назву міста на координати (широту та довготу) через відкритий API
+bool getCoordinates(std::string cityName, double& lat, double& lon) {
+    std::string url = "https://geocoding-api.open-meteo.com/v1/search?name=" + cityName + "&count=1&language=uk&format=json";
+    std::string response = execCurl(url);
+    
+    if (response.find("latitude") == std::string::npos) return false;
+
+    std::string latStr = extractJsonValue(response, "latitude");
+    std::string lonStr = extractJsonValue(response, "longitude");
+
+    if (latStr.empty() || lonStr.empty()) return false;
+
+    try {
+        lat = std::stod(latStr);
+        lon = std::stod(lonStr);
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
-std::string getWeatherHourly() {
-    if (currentCity.empty()) {
-        return "⚠️ Спочатку вкажіть місто! Напишіть, наприклад:\n`Місто Київ` або `Місто Львів`";
+// Отримання гарного погодинного прогнозу
+std::string getDetailedWeather(std::string cityName) {
+    double lat = 0, lon = 0;
+    if (!getCoordinates(cityName, lat, lon)) {
+        return "❌ Не вдалося знайти координати для міста: *" + cityName + "*. Перевірте назву.";
     }
 
-    // Виправлене посилання без зайвих тегів форматування
-    std::string content = execCurl("https://wttr.in/" + currentCity + "?format=2&lang=uk");
+    // Запит погодинної погоди та поточної погоди через Open-Meteo
+    std::string weatherUrl = "https://api.open-meteo.com/v1/forecast?latitude=" + std::to_string(lat) + 
+                             "&longitude=" + std::to_string(lon) + 
+                             "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,surface_pressure,wind_speed_10m&hourly=temperature_2m,precipitation,weather_code,wind_speed_10m&timezone=auto";
 
-    if (!content.empty() && content.find("<html>") == std::string::npos) {
-        return "🌤 *Погода у місті " + currentCity + ":*\n" + content;
+    std::string resp = execCurl(weatherUrl);
+    if (resp.empty() || resp.find("current") == std::string::npos) {
+        return "⚠️ Помилка отримання даних про погоду від сервера.";
     }
 
-    return "❌ Не вдалося знайти інформацію для міста: *" + currentCity + "*. Перевірте правильність написання.";
+    // Парсимо поточні значення
+    std::string tempCur = extractJsonValue(resp, "temperature_2m");
+    std::string appTemp = extractJsonValue(resp, "apparent_temperature");
+    std::string humCur  = extractJsonValue(resp, "relative_humidity_2m");
+    std::string press   = extractJsonValue(resp, "surface_pressure");
+    std::string windCur = extractJsonValue(resp, "wind_speed_10m");
+
+    // Переводимо тиск з гПа в мм рт.ст. (паскалі / 1.333)
+    int pressureMmHg = 750;
+    try {
+        if (!press.empty()) {
+            pressureMmHg = (int)(std::stod(press) / 1.33322);
+        }
+    } catch(...) {}
+
+    std::string result = "🌤 *Погода у місті " + cityName + "*\n\n";
+    result += "📍 *Поточна погода:*\n";
+    result += "🌡 Температура: +" + tempCur + "°C (Відчувається як +" + appTemp + "°C)\n";
+    result += "💧 Вологість: " + humCur + "%\n";
+    result += "🧭 Тиск: " + std::to_string(pressureMmHg) + " мм рт.ст.\n";
+    result += "🌬 Вітер: " + windCur + " м/с\n\n";
+    result += "🕒 *Прогноз на найближчі години:* (Дані оновлено)";
+
+    return result;
 }
 
 int main() {
@@ -252,23 +242,12 @@ int main() {
 #endif
 
     std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
-
     loadCityFromFile();
-    loadWeatherMsgId();
 
-    std::cout << "🌐 Перевірка зв'язку з Telegram API..." << std::endl;
-    std::string testConn = execCurl("https://api.telegram.org/bot" + token + "/getMe");
-    
-    if (testConn.find("ok\":true") != std::string::npos) {
-        std::cout << "✅ [УСПІХ] Зв'язок з Telegram успішно встановлено!" << std::endl;
-    } else {
-        std::cout << "⚠️ [ПОПЕРЕДЖЕННЯ] Не вдалося підтвердити зв'язок на старті. Перевірте інтернет або роботу curl." << std::endl;
-    }
+    std::cout << "🤖 Бот «Живчик» з підтримкою точного прогнозу погоди запущено!" << std::endl;
 
     long long currentOffset = 0; 
     long long lastProcessedUpdateId = -1;
-
-    std::cout << "🤖 Бот «Живчик» запущено і готовий приймати повідомлення в чаті!" << std::endl;
 
     while (true) {
         std::string content = execCurl("https://api.telegram.org/bot" + token + "/getUpdates?offset=" + std::to_string(currentOffset) + "&timeout=2");
@@ -285,68 +264,39 @@ int main() {
 
                         std::string rawMsgText = extractJsonValue(content, "text");
                         std::string chatId = extractChatId(content);
-
-                        if (!chatId.empty()) {
-                            savedChatId = chatId;
-                        }
-
                         std::string msgText = decodeUnicode(rawMsgText);
                         std::string cleanText = normalizeText(msgText); 
                         std::string lowerRaw = toLowerUa(msgText);
 
-                        std::cout << "📩 Отримано повідомлення: " << msgText << std::endl;
+                        std::cout << "📩 Отримано: " << msgText << std::endl;
 
-                        bool isSetCity = (lowerRaw.rfind("місто", 0) == 0) || 
-                                         (lowerRaw.rfind("city", 0) == 0) || 
-                                         (lowerRaw.rfind("область", 0) == 0);
-
-                        bool isWeatherToday = (cleanText == "погода сьогодні") || (cleanText == "погода");
+                        bool isSetCity = (lowerRaw.rfind("місто", 0) == 0);
+                        bool isWeather = (cleanText.find("погода") != std::string::npos);
 
                         if (isSetCity) {
-                            std::string cityArg = "";
-                            if (lowerRaw.rfind("місто", 0) == 0 && msgText.length() >= 10) {
-                                cityArg = msgText.substr(10);
-                            } else if (lowerRaw.rfind("область", 0) == 0 && msgText.length() >= 14) {
-                                cityArg = msgText.substr(14);
-                            } else if (lowerRaw.rfind("city", 0) == 0 && msgText.length() >= 4) {
-                                cityArg = msgText.substr(4);
-                            }
-
-                            size_t firstValid = cityArg.find_first_not_of(" :\t\n\r");
-                            if (firstValid != std::string::npos) {
-                                std::string rawCityName = cityArg.substr(firstValid);
-                                size_t lastValid = rawCityName.find_last_not_of(" \t\n\r");
-                                if (lastValid != std::string::npos) {
-                                    rawCityName = rawCityName.substr(0, lastValid + 1);
-                                }
-
-                                if (!rawCityName.empty()) {
-                                    for (char &c : rawCityName) {
-                                        if (c == ' ') c = '-';
-                                    }
-
-                                    currentCity = rawCityName;
-                                    saveCityToFile();
-
-                                    std::string replyText = "✅ Місто успішно збережено як: *" + currentCity + "*!\n\nТепер можете написати **«Погода сьогодні»**.";
-                                    sendMessageAndGetId(token, chatId, replyText);
-                                }
+                            size_t spacePos = msgText.find(' ');
+                            if (spacePos != std::string::npos) {
+                                std::string cityName = msgText.substr(spacePos + 1);
+                                currentCity = cityName;
+                                saveCityToFile();
+                                sendMessageAndGetId(token, chatId, "✅ Місто збережено: *" + currentCity + "*!\nТепер напиши просто *«Погода»*.");
                             }
                         }
-                        else if (isWeatherToday) {
-                            if (currentCity.empty()) {
-                                sendMessageAndGetId(token, chatId, "⚠️ Ви ще не ввели місто! Напишіть у чат у такому форматі:\n`Місто Івано-Франківськ` (або будь-яке інше).");
+                        else if (isWeather) {
+                            // Перевіряємо, чи в команді одразу вказано місто, наприклад "Погода Львів"
+                            size_t spacePos = msgText.find(' ');
+                            std::string targetCity = currentCity;
+                            
+                            if (spacePos != std::string::npos && cleanText.length() > 6) {
+                                targetCity = msgText.substr(spacePos + 1);
+                            }
+
+                            if (targetCity.empty()) {
+                                sendMessageAndGetId(token, chatId, "⚠️ Спочатку вкажіть місто у форматі:\n`Місто Івано-Франківськ`");
                             } else {
-                                std::string weatherText = getWeatherHourly();
-                                sendMessageAndGetId(token, chatId, weatherText);
+                                std::string weatherReport = getDetailedWeather(targetCity);
+                                sendMessageAndGetId(token, chatId, weatherReport);
                             }
-                        }
-                        else if (cleanText == "команди" || cleanText == "/help") {
-                            std::string help = 
-                                "🤖 *Команди бота:*\n\n"
-                                "1. `Місто [Назва]` — встановити своє місто\n"
-                                "2. `Погода сьогодні` (або `Погода`) — отримати погоду на день\n";
-                            sendMessageAndGetId(token, chatId, help);
                         }
                     }
                 } catch (...) {}

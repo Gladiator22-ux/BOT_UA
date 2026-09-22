@@ -215,7 +215,6 @@ std::string getWeatherFull(bool isTomorrow = false) {
         return "⚠️ *Місто не встановлено!*\n\nНадішліть назву у форматі:\n`місто Київ` або `область Івано-Франківська`";
     }
 
-    // Запит до wttr.in з українською мовою та форматуванням
     std::string url = "https://wttr.in/" + currentCity + "?format=Година:+%T\\nПогода:+%C\\nТемпература:+%t\\nВітер:+%w\\nОпади:+%p\\n---%0A&lang=uk";
     std::string content = execCurl(url);
 
@@ -333,7 +332,6 @@ int main() {
                     bool isWeatherToday  = (cleanText == "погода сьогодні");
                     bool isWeatherTomorrow = (cleanText == "погода завтра");
                     
-                    // Перевірка на встановлення/зміну міста чи області незалежно від регістру та пробілів у кінці
                     bool isSetCity = (lowerRaw.rfind("місто", 0) == 0) || 
                                      (lowerRaw.rfind("city", 0) == 0) || 
                                      (lowerRaw.rfind("область", 0) == 0);
@@ -344,11 +342,9 @@ int main() {
                         else if (lowerRaw.rfind("область", 0) == 0) cityArg = msgText.substr(7);
                         else if (lowerRaw.rfind("city", 0) == 0) cityArg = msgText.substr(4);
 
-                        // Очищаємо зайві пробіли / символи на початку та в кінці після слова «місто»
                         size_t firstValid = cityArg.find_first_not_of(" :\t\n\r");
                         if (firstValid != std::string::npos) {
                             std::string rawCityName = cityArg.substr(firstValid);
-                            // Зрізаємо кінцеві пробіли або нові рядки
                             size_t lastValid = rawCityName.find_last_not_of(" \t\n\r");
                             if (lastValid != std::string::npos) {
                                 rawCityName = rawCityName.substr(0, lastValid + 1);
@@ -356,11 +352,10 @@ int main() {
 
                             currentCity = rawCityName;
                             if (!currentCity.empty()) {
-                                currentCity[0] = toupper(currentCity[0]); // Перша літера велика для сервісу погоди
+                                currentCity[0] = toupper(currentCity[0]);
                             }
                             isCitySet = true;
                             
-                            // Автоматично одразу відправляємо погоду для зручності
                             std::string replyText = "✅ Локацію змінено на: *" + currentCity + "*\n\n" + getWeatherFull(false);
                             sendMessage(token, chatId, replyText);
                         } else {
@@ -407,7 +402,8 @@ int main() {
                         sendMessage(token, chatId, "Добрий ранок! Бажаю продуктивного дня! ☕️");
                     }
                     else if (isIntro) {
-                        sendMessage(chatId, "Привіт! Я ваш телеграм-бот Живчик, створений на C++!");
+                        // ВИПРАВЛЕНО: додано token для коректного виклику sendMessage
+                        sendMessage(token, chatId, "Привіт! Я ваш телеграм-бот Живчик, створений на C++!");
                     }
                     else if (isSlava) {
                         sendMessage(token, chatId, "Героям Слава! 🇺🇦");

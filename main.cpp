@@ -33,20 +33,55 @@ std::string execCurl(const std::string& url) {
     return result;
 }
 
-// Надійна нормалізація тексту: прибирає пробіли/табуляції ТІЛЬКИ на початку і в кінці, переводить у нижній регістр
+// Повноцінне переведення в нижній регістр з урахуванням українських utf-8 літер
+std::string toLowerUa(std::string str) {
+    // Спочатку стандартний латинський lower
+    std::transform(str.begin(), str.end(), str.begin(), [](unsigned char c) {
+        return std::tolower(c);
+    });
+
+    // Пошук і заміна українських великих UTF-8 літер на малі
+    // В UTF-8 українські літери займають 2 байти (починаються з 0xD0 або 0xD1)
+    for (size_t i = 0; i < str.length() - 1; ++i) {
+        unsigned char b1 = str[i];
+        unsigned char b2 = str[i + 1];
+
+        // А-Я (0xD0 0x90 - 0xD0 0xAF) переводимо в а-я (0xD0 0xB0 - 0xD0 0xBF)
+        if (b1 == 0xD0 && b2 >= 0x90 && b2 <= 0xAF) {
+            str[i + 1] = b2 + 0x20;
+        }
+        // Є (0xD0 0x84) -> є (0xD1 0x94)
+        else if (b1 == 0xD0 && b2 == 0x84) {
+            str[i] = 0xD1; str[i + 1] = 0x94;
+        }
+        // І (0xD0 0x86) -> і (0xD1 0x96)
+        else if (b1 == 0xD0 && b2 == 0x86) {
+            str[i] = 0xD1; str[i + 1] = 0x96;
+        }
+        // Ї (0xD0 0x87) -> ї (0xD1 0x97)
+        else if (b1 == 0xD0 && b2 == 0x87) {
+            str[i] = 0xD1; str[i + 1] = 0x97;
+        }
+        // Ґ (0xD0 0x83) -> ґ (0xD1 0x93)
+        else if (b1 == 0xD0 && b2 == 0x83) {
+            str[i] = 0xD1; str[i + 1] = 0x93;
+        }
+        // Ѐ, Ё, Ђ, Ѓ, Є, Ѕ, І, Ї, Ј, Љ, Њ, Ћ, Ќ, Ӯ, Ў, Ÿ тощо
+        else if (b1 == 0xD0 && b2 >= 0x80 && b2 <= 0x8F) {
+            str[i + 1] = b2 + 0x10; 
+        }
+    }
+    return str;
+}
+
+// Надійна нормалізація тексту: прибирає пробіли/табуляції ТІЛЬКИ на початку і в кінці + підтримує укр. регістр
 std::string normalizeText(const std::string& str) {
     size_t first = str.find_first_not_of(" \t\n\r");
     if (first == std::string::npos) return "";
     size_t last = str.find_last_not_of(" \t\n\r");
     std::string result = str.substr(first, (last - first + 1));
 
-    std::transform(result.begin(), result.end(), result.begin(), ::tolower);
-    return result;
-}
-
-std::string toLower(std::string str) {
-    std::transform(str.begin(), str.end(), str.begin(), ::tolower);
-    return str;
+    return toLowerUa(result);
 }
 
 std::string decodeUnicode(const std::string& input) {
@@ -296,7 +331,7 @@ int main() {
 
                     std::string msgText = decodeUnicode(rawMsgText);
                     std::string cleanText = normalizeText(msgText); 
-                    std::string lowerRawMsg = toLower(msgText);
+                    std::string lowerRawMsg = toLowerUa(msgText);
 
                     std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
 

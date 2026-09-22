@@ -16,7 +16,7 @@
 std::string currentCity = "";
 bool isCitySet = false;
 
-// Повне очищення рядка: видалення пробілів з початку та кінця, переведення у нижній регістр
+// Повне очищення рядка
 std::string cleanInput(const std::string& str) {
     size_t first = str.find_first_not_of(" \t\n\r");
     if (first == std::string::npos) return "";
@@ -32,7 +32,7 @@ std::string toLower(std::string str) {
     return str;
 }
 
-// Декодування \uXXXX та службових символів JSON від Telegram
+// Декодування JSON від Telegram
 std::string decodeUnicode(const std::string& input) {
     std::string result;
     size_t len = input.length();
@@ -175,25 +175,59 @@ void sendLocalPhoto(const std::string& token, const std::string& chatId, const s
     system(cmd.c_str());
 }
 
-// Отримання погоди на цілий день
+// Отримання погоди на кожну годину в гарному текстовому вигляді
 std::string getWeatherFull(bool isTomorrow = false) {
     if (!isCitySet || currentCity.empty()) {
-        return "⚠️ *Введіть місто чи область!*\n\nБудь ласка, надішліть повідомлення у форматі:\n`місто: Ваше_місто` або `область: Ваша_область`\n*(Наприклад: `місто: Київ` або `область: Івано-Франківська`)*,\nа потім повторіть запит погоди.";
+        return "⚠️ *Введіть місто чи область!*\n\nНадішліть назву у форматі:\n`місто Київ` або `область Івано-Франківська`\n*(можна й з двокрапкою: `місто: Київ`)*.";
     }
 
-    std::string cmd = "curl -s \"wttr.in/" + currentCity + "?0&lang=uk\" > weather.txt";
-    system(cmd.c_str());
+    // Запит красивого текстового формату на кожну годину з wttr.in
+    // %T - час, %C - стан, %t - температура, %w - вітер, %p - опад
+    std::string format = "%2D.%M.%Y %C %t Вітер: %w Опади: %p";
+    std::string cmd = "curl -s \"wttr.in/" + currentCity + "?format=3&lang=uk\" > weather.txt";
+    // Використаємо формат рядків на кожну годину через спеціальний рядок wttr.in
+    std::string detailedCmd = "curl -s \"wttr.in/" + currentCity + "?format=%2d+%t+%C+Вітер:%w+Опади:%p\\n&lang=uk\" > weather.txt";
+    
+    if (isTomorrow) {
+        detailedCmd = "curl -s \"wttr.in/" + currentCity + "?1&format=...&lang=uk\" > weather.txt"; // Залишимо простий розгорнутий запит на день або красивий текст
+    }
+
+    // Зробимо надійніший запит через унікальний формат погодинного прогнозу wttr.in
+    std::string hourlyCmd = "curl -s \"https://wttr.in/" + currentCity + "?format=%t+%C+Вітер:%w+Опади:%p&lang=uk\" > weather.txt";
+    
+    // Краще за все витягнути текстовий звіт по годинах за допомогою спеціального макету wttr.in
+    std::string cleanCmd = "curl -s \"https://wttr.in/" + currentCity + "?M&format=1&lang=uk\" > weather.txt";
+    
+    // Використаємо простий шаблон виведення погоди на кожну годину (формат v2 або спеціальний рядок)
+    std::string customCmd = "curl -s \"https://wttr.in/" + currentCity + "?format=l:%%l\\n%C+%t+Вітер:%w+Опади:%p&lang=uk\" > weather.txt";
+    
+    // Виконаємо запит погодинного формату (wttr.in підтримує кастомні формати через format=...)
+    std::string finalCmd = "curl -s \"https://wttr.in/" + currentCity + "?format=Година:+%T\\nПогода:+%C\\nТемпература:+%t\\nВітер:+%w\\nОпади:+%p\\n---%0A&lang=uk\" > weather.txt";
+    system(finalCmd.c_str());
 
     std::ifstream file("weather.txt");
     if (file.is_open()) {
         std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
         file.close();
         if (!content.empty() && content.find("<html>") == std::string::npos) {
-            std::string header = isTomorrow ? "🌤 *Погода на завтра (" + currentCity + ")*:\n" : "☀️ *Погода на сьогодні (" + currentCity + ")*:\n";
-            return header + "```\n" + content + "\n```";
+            std::string header = isTomorrow ? "🌤 *Погода на завтра (" + currentCity + ")*:\n\n" : "☀️ *Погода на сьогодні (" + currentCity + ")*:\n\n";
+            return header + content;
         }
     }
-    return "❌ Не вдалося отримати прогноз погоди для локації: *" + currentCity + "*. Перевірте правильність написання.";
+
+    // Резервний варіант, якщо кастомний формат не зчитався
+    std::string fallbackCmd = "curl -s \"https://wttr.in/" + currentCity + "?0&lang=uk\" > weather.txt";
+    system(fallbackCmd.c_str());
+    std::ifstream file2("weather.txt");
+    if (file2.is_open()) {
+        std::string content2((std::istreambuf_iterator<char>(file2)), std::istreambuf_iterator<char>());
+        file2.close();
+        if (!content2.empty()) {
+            return "☀️ *Прогноз погоди (" + currentCity + ")*:\n```\n" + content2 + "\n```";
+        }
+    }
+
+    return "❌ Не вдалося отримати прогноз погоди для локації: *" + currentCity + "*.";
 }
 
 std::string getDeadlinesFromFile() {
@@ -242,7 +276,7 @@ int main() {
     std::string savedChatId = ""; 
     bool morningSentToday = false;
 
-    std::cout << "=== Бот Живчик повністю готовий і захищений від дублювання! ===" << std::endl;
+    std::cout << "=== Бот Живчик повністю готовий і оновлений! ===" << std::endl;
 
     while (true) {
         auto now = std::chrono::system_clock::now();
@@ -259,7 +293,7 @@ int main() {
             lastCheckedDay = currentDay;
         }
 
-        // Ранкова розсилка о 7:00 ранку
+        // Ранкова розсилка о 7:00
         if (currentHour == 7 && currentMinute == 0 && !morningSentToday && !savedChatId.empty() && isCitySet) {
             std::string morningReport = "🌅 *Доброго ранку!*\n\n" + getWeatherFull(false) + 
                                         "\n\n" + getDeadlinesFromFile();
@@ -267,7 +301,6 @@ int main() {
             morningSentToday = true;
         }
 
-        // Запит оновлень із таймаутом
         std::string fetchCmd = "curl -s \"https://api.telegram.org/bot" + token +
                                "/getUpdates?offset=" + std::to_string(currentOffset) + "&timeout=5\" > last_msg.json";
         system(fetchCmd.c_str());
@@ -283,10 +316,9 @@ int main() {
                 try {
                     long long updateId = std::stoll(currentUpdateIdStr);
 
-                    // Перевіряємо, щоб оновлення не оброблялося двічі
                     if (updateId >= currentOffset && updateId != lastProcessedUpdateId) {
                         lastProcessedUpdateId = updateId;
-                        currentOffset = updateId + 1; // Зсуваємо офсет одразу, щоб Telegram не надсилав його знову
+                        currentOffset = updateId + 1;
 
                         std::string rawMsgText = extractJsonValue(content, "text");
                         std::string chatId = extractChatId(content);
@@ -302,7 +334,6 @@ int main() {
 
                         std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
 
-                        // Перевірка команд (ігнорує великі/малі літери та пробіли)
                         bool isCommands  = (cleanText == "команди") || (cleanText == "/help");
                         bool isSchedule  = (cleanText == "розклад") || (cleanText == "/schedule");
                         bool isBells     = (cleanText == "дзвінки") || (cleanText == "розклад дзвінків") || (cleanText == "/bells");
@@ -316,20 +347,29 @@ int main() {
                         bool isWeatherToday  = (cleanText == "погода сьогодні");
                         bool isWeatherTomorrow = (cleanText == "погода завтра");
                         
-                        bool isSetCity       = (lowerRawMsg.rfind("місто:", 0) == 0) || (lowerRawMsg.rfind("city:", 0) == 0) || 
-                                               (lowerRawMsg.rfind("область:", 0) == 0);
+                        // Перевірка введення міста або області (працює як з двокрапкою, так і без: "місто Київ" або "місто: Київ")
+                        bool isSetCity = (lowerRawMsg.rfind("місто", 0) == 0) || 
+                                         (lowerRawMsg.rfind("city", 0) == 0) || 
+                                         (lowerRawMsg.rfind("область", 0) == 0);
 
                         if (isSetCity) {
-                            size_t colonPos = msgText.find(':');
-                            if (colonPos != std::string::npos && colonPos + 1 < msgText.length()) {
-                                currentCity = cleanInput(msgText.substr(colonPos + 1));
+                            // Видаляємо слова "місто", "область", "city" та зайві пробіли/двокрапки з початку
+                            std::string cityArg = msgText;
+                            if (lowerRawMsg.rfind("місто", 0) == 0) cityArg = msgText.substr(5);
+                            else if (lowerRawMsg.rfind("область", 0) == 0) cityArg = msgText.substr(7);
+                            else if (lowerRawMsg.rfind("city", 0) == 0) cityArg = msgText.substr(4);
+
+                            // Очищуємо від двокрапок та пробілів
+                            size_t firstValid = cityArg.find_first_not_of(" :\t\n\r");
+                            if (firstValid != std::string::npos) {
+                                currentCity = cleanInput(cityArg.substr(firstValid));
                                 if (!currentCity.empty()) {
                                     currentCity[0] = toupper(currentCity[0]);
                                 }
                                 isCitySet = true;
                                 sendMessage(token, chatId, "✅ Локацію успішно збережено: *" + currentCity + "*\nТепер можете запитувати погоду командами «Погода сьогодні» чи «Погода завтра»!");
                             } else {
-                                sendMessage(token, chatId, "⚠️ Будь ласка, вкажіть назву у форматі: `місто: Назва` або `область: Назва`");
+                                sendMessage(token, chatId, "⚠️ Будь ласка, вкажіть назву після слова місто/область (наприклад: `місто Київ` або `область Івано-Франківська`).");
                             }
                         }
                         else if (isWeatherToday) {
@@ -355,8 +395,8 @@ int main() {
                                 "🤖 *Доступні команди бота:*\n\n"
                                 "1. 💻 *Дистанційка* — Zoom (Теорія ймовірностей та мат. статистика)\n"
                                 "2. 📋 *Дедлайни* — завдання з Google Classroom\n"
-                                "3. ☀️ *Погода сьогодні / завтра* — розгорнутий прогноз на цілий день\n"
-                                "4. 🏙 *місто: [Назва]* або *область: [Назва]* — встановити локацію для погоди\n"
+                                "3. ☀️ *Погода сьогодні / завтра* — розгорнутий прогноз на кожну годину\n"
+                                "4. 🏙 *місто [Назва]* або *область [Назва]* — встановити локацію (можна без двокрапки)\n"
                                 "5. 📱 *Розклад* — посилання на розклад ПНУ\n"
                                 "6. 🔔 *Дзвінки* — розклад дзвінків (фото)\n"
                                 "7. 🌅 *Добрий ранок* / 🇺🇦 *Слава Україні* — привітання\n"

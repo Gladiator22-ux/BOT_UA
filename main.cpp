@@ -37,31 +37,53 @@ std::string execCurl(const std::string& url) {
     return result;
 }
 
+// Poprawna konwersja UTF-8 na małe litery (Angielski + Ukraiński)
 std::string toLowerUa(std::string str) {
-    for (size_t i = 0; i < str.length(); ++i) {
-        unsigned char c = str[i];
-        if (c >= 'A' && c <= 'Z') {
-            str[i] = c + 32;
-        }
-        else if (i + 1 < str.length()) {
-            unsigned char b1 = str[i];
-            unsigned char b2 = str[i + 1];
+    std::string result = "";
+    result.reserve(str.length()); // Optymalizacja pamięci
 
-            if (b1 == 0xD0 && b2 >= 0x90 && b2 <= 0xAF) {
-                str[i + 1] = b2 + 0x20;
+    for (size_t i = 0; i < str.length(); ++i) {
+        unsigned char c1 = str[i];
+
+        // Klasyczne ASCII (A-Z -> a-z)
+        if (c1 >= 'A' && c1 <= 'Z') {
+            result += static_cast<char>(c1 + 32);
+        }
+        // Sprawdzenie znaku dwubajtowego UTF-8 (Ukraińska cyrylica)
+        else if (i + 1 < str.length() && c1 == 0xD0) {
+            unsigned char c2 = str[i + 1];
+
+            // Litery А-П (0xD0 0x90 do 0xD0 0xAF) -> zamiana na а-п (0xD0 0xB0 do 0xD0 0xBF)
+            if (c2 >= 0x90 && c2 <= 0xAF) {
+                result += static_cast<char>(0xD0);
+                result += static_cast<char>(c2 + 0x20);
             }
-            else if (b1 == 0xD0 && b2 == 0x84) { str[i] = 0xD1; str[i + 1] = 0x94; }
-            else if (b1 == 0xD0 && b2 == 0x86) { str[i] = 0xD1; str[i + 1] = 0x96; }
-            else if (b1 == 0xD0 && b2 == 0x87) { str[i] = 0xD1; str[i + 1] = 0x97; }
-            else if (b1 == 0xD0 && b2 == 0x83) { str[i] = 0xD1; str[i + 1] = 0x93; }
-            else if (b1 == 0xD1 && b2 >= 0x80 && b2 <= 0x8F) {
-                str[i + 1] = b2 + 0x10;
+            // Litery Р-Я (0xD0 0xB0 do 0xD0 0xBF) -> zamiana na р-я (0xD1 0x80 do 0xD1 0x8F)
+            else if (c2 >= 0xB0 && c2 <= 0xBF) {
+                result += static_cast<char>(0xD1);
+                result += static_cast<char>(c2 - 0x30); // 0xB0 - 0x30 = 0x80
             }
+            // Specjalne litery ukraińskie (Wielkie -> Małe)
+            else if (c2 == 0x84) { result += static_cast<char>(0xD1); result += static_cast<char>(0x94); } // Є -> є
+            else if (c2 == 0x86) { result += static_cast<char>(0xD1); result += static_cast<char>(0x96); } // І -> і
+            else if (c2 == 0x87) { result += static_cast<char>(0xD1); result += static_cast<char>(0x97); } // Ї -> ї
+            else if (c2 == 0x83) { result += static_cast<char>(0xD1); result += static_cast<char>(0x93); } // Ґ -> ґ
+            else {
+                // Inny znak z bloku 0xD0, którego nie modyfikujemy
+                result += static_cast<char>(c1);
+                result += static_cast<char>(c2);
+            }
+            ++i; // Przeskakujemy drugi bajt, bo został już przetworzony
+        }
+        else {
+            // Wszystkie inne znaki (w tym małe litery i znaki specjalne)
+            result += static_cast<char>(c1);
         }
     }
-    return str;
+    return result;
 }
 
+// Dokończona funkcja usuwająca białe znaki (Trim) i wielkie litery
 std::string normalizeText(const std::string& str) {
     std::string lower = toLowerUa(str);
     
@@ -69,16 +91,9 @@ std::string normalizeText(const std::string& str) {
     if (first == std::string::npos) return "";
     
     size_t last = lower.find_last_not_of(" \t\n\r");
-    std::string trimmed = lower.substr(first, (last - first + 1));
-    
-    std::string result = "";
-    bool lastWasSpace = false;
-    for (char c : trimmed) {
-        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-            if (!lastWasSpace) {
-                result += ' ';
-                lastWasSpace = true;
-            }
+    return lower.substr(first, (last - first + 1));
+}
+
         } else {
             result += c;
             lastWasSpace = false;

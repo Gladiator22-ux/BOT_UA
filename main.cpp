@@ -37,29 +37,23 @@ std::string execCurl(const std::string& url) {
     return result;
 }
 
-// Надійна функція переведення українських і латинських літер у нижній регістр
 std::string toLowerUa(std::string str) {
     for (size_t i = 0; i < str.length(); ++i) {
         unsigned char c = str[i];
-        // Латиниця та базові символи
         if (c >= 'A' && c <= 'Z') {
             str[i] = c + 32;
         }
-        // Кирилиця UTF-8 (опрацювання байтів)
         else if (i + 1 < str.length()) {
             unsigned char b1 = str[i];
             unsigned char b2 = str[i + 1];
 
-            // Великі літери А-Я (байт 0xD0, діапазон 0x90 - 0xAF) -> переводимо в малі (0xD0, 0xB0 - 0xCF)
             if (b1 == 0xD0 && b2 >= 0x90 && b2 <= 0xAF) {
                 str[i + 1] = b2 + 0x20;
             }
-            // Особливі літери: Є, І, Ї, Ґ
-            else if (b1 == 0xD0 && b2 == 0x84) { str[i] = 0xD1; str[i + 1] = 0x94; } // Є -> є
-            else if (b1 == 0xD0 && b2 == 0x86) { str[i] = 0xD1; str[i + 1] = 0x96; } // І -> і
-            else if (b1 == 0xD0 && b2 == 0x87) { str[i] = 0xD1; str[i + 1] = 0x97; } // Ї -> ї
-            else if (b1 == 0xD0 && b2 == 0x83) { str[i] = 0xD1; str[i + 1] = 0x93; } // Ґ -> ґ
-            // Великі літери Р-Я (байт 0xD1, діапазон 0x80 - 0x8F) -> переводимо в малі (0xD1, 0x90 - 0x9F)
+            else if (b1 == 0xD0 && b2 == 0x84) { str[i] = 0xD1; str[i + 1] = 0x94; }
+            else if (b1 == 0xD0 && b2 == 0x86) { str[i] = 0xD1; str[i + 1] = 0x96; }
+            else if (b1 == 0xD0 && b2 == 0x87) { str[i] = 0xD1; str[i + 1] = 0x97; }
+            else if (b1 == 0xD0 && b2 == 0x83) { str[i] = 0xD1; str[i + 1] = 0x93; }
             else if (b1 == 0xD1 && b2 >= 0x80 && b2 <= 0x8F) {
                 str[i + 1] = b2 + 0x10;
             }
@@ -68,19 +62,15 @@ std::string toLowerUa(std::string str) {
     return str;
 }
 
-// Нормалізація: нижній регістр + видалення пробілів на початку, в кінці та зайвих усередині
 std::string normalizeText(const std::string& str) {
     std::string lower = toLowerUa(str);
     
-    // Видаляємо пробіли, табуляцію та переноси рядків на початку
     size_t first = lower.find_first_not_of(" \t\n\r");
     if (first == std::string::npos) return "";
     
-    // Видаляємо пробіли в кінці
     size_t last = lower.find_last_not_of(" \t\n\r");
     std::string trimmed = lower.substr(first, (last - first + 1));
     
-    // Згортаємо подвійні пробіли всередині в один
     std::string result = "";
     bool lastWasSpace = false;
     for (char c : trimmed) {
@@ -227,9 +217,15 @@ std::string getDeadlinesList() {
     int index = 1;
     bool hasItems = false;
     while (std::getline(file, line)) {
-        if (!line.empty()) {
-            result += std::to_string(index++) + ". " + line + "\n";
-            hasItems = true;
+        // Видаляємо пробіли з рядка для перевірки
+        size_t first = line.find_first_not_of(" \t\n\r");
+        if (first != std::string::npos) {
+            size_t last = line.find_last_not_of(" \t\n\r");
+            std::string trimmedLine = line.substr(first, (last - first + 1));
+            if (!trimmedLine.empty()) {
+                result += std::to_string(index++) + ". " + trimmedLine + "\n";
+                hasItems = true;
+            }
         }
     }
     file.close();
@@ -485,7 +481,6 @@ int main() {
                         std::cout << "📩 Отримано: " << msgText << std::endl;
                         std::cout << "🧹 Нормалізовано: " << cleanText << std::endl;
 
-                        // Перевірка команд
                         if (cleanText.find("старт") == 0 || cleanText.find("/start") == 0) {
                             std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
                                                    "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
@@ -515,18 +510,19 @@ int main() {
                         else if (cleanText.find("увести дедлайн") == 0) {
                             std::string deadlineContent = "";
                             
-                            size_t firstSpace = msgText.find(' ');
-                            if (firstSpace != std::string::npos) {
-                                size_t secondSpace = msgText.find(' ', firstSpace + 1);
-                                if (secondSpace != std::string::npos) {
-                                    deadlineContent = msgText.substr(secondSpace + 1);
+                            // Витягуємо текст після фрази "увести дедлайн" напряму з оригінального рядка (msgText)
+                            // використовуючи довжину базової фрази або шукаючи за допомогою сумісного підходу
+                            std::string prefix = "увести дедлайн";
+                            if (msgText.length() > prefix.length()) {
+                                // Шукаємо індекс в оригінальному msgText без урахування регістру префікса
+                                std::string lowerMsg = toLowerUa(msgText);
+                                size_t pos = lowerMsg.find(prefix);
+                                if (pos != std::string::npos) {
+                                    deadlineContent = msgText.substr(pos + prefix.length());
                                 }
                             }
-                            
-                            if (deadlineContent.empty() && msgText.length() > 14) {
-                                deadlineContent = msgText.substr(14);
-                            }
 
+                            // Обрізаємо зайві пробіли з обох кінців
                             size_t start = deadlineContent.find_first_not_of(" \t\n\r");
                             if (start != std::string::npos) {
                                 size_t end = deadlineContent.find_last_not_of(" \t\n\r");

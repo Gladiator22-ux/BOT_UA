@@ -35,38 +35,22 @@ std::string execCurl(const std::string& url) {
 
 // Повноцінне переведення в нижній регістр з урахуванням українських utf-8 літер
 std::string toLowerUa(std::string str) {
-    // Спочатку стандартний латинський lower
     std::transform(str.begin(), str.end(), str.begin(), [](unsigned char c) {
         return std::tolower(c);
     });
 
-    // Пошук і заміна українських великих UTF-8 літер на малі
-    // В UTF-8 українські літери займають 2 байти (починаються з 0xD0 або 0xD1)
     for (size_t i = 0; i < str.length() - 1; ++i) {
         unsigned char b1 = str[i];
         unsigned char b2 = str[i + 1];
 
-        // А-Я (0xD0 0x90 - 0xD0 0xAF) переводимо в а-я (0xD0 0xB0 - 0xD0 0xBF)
+        // А-Я -> а-я
         if (b1 == 0xD0 && b2 >= 0x90 && b2 <= 0xAF) {
             str[i + 1] = b2 + 0x20;
         }
-        // Є (0xD0 0x84) -> є (0xD1 0x94)
-        else if (b1 == 0xD0 && b2 == 0x84) {
-            str[i] = 0xD1; str[i + 1] = 0x94;
-        }
-        // І (0xD0 0x86) -> і (0xD1 0x96)
-        else if (b1 == 0xD0 && b2 == 0x86) {
-            str[i] = 0xD1; str[i + 1] = 0x96;
-        }
-        // Ї (0xD0 0x87) -> ї (0xD1 0x97)
-        else if (b1 == 0xD0 && b2 == 0x87) {
-            str[i] = 0xD1; str[i + 1] = 0x97;
-        }
-        // Ґ (0xD0 0x83) -> ґ (0xD1 0x93)
-        else if (b1 == 0xD0 && b2 == 0x83) {
-            str[i] = 0xD1; str[i + 1] = 0x93;
-        }
-        // Ѐ, Ё, Ђ, Ѓ, Є, Ѕ, І, Ї, Ј, Љ, Њ, Ћ, Ќ, Ӯ, Ў, Ÿ тощо
+        else if (b1 == 0xD0 && b2 == 0x84) { str[i] = 0xD1; str[i + 1] = 0x94; } // Є -> є
+        else if (b1 == 0xD0 && b2 == 0x86) { str[i] = 0xD1; str[i + 1] = 0x96; } // І -> і
+        else if (b1 == 0xD0 && b2 == 0x87) { str[i] = 0xD1; str[i + 1] = 0x97; } // Ї -> ї
+        else if (b1 == 0xD0 && b2 == 0x83) { str[i] = 0xD1; str[i + 1] = 0x93; } // Ґ -> ґ
         else if (b1 == 0xD0 && b2 >= 0x80 && b2 <= 0x8F) {
             str[i + 1] = b2 + 0x10; 
         }
@@ -74,7 +58,7 @@ std::string toLowerUa(std::string str) {
     return str;
 }
 
-// Надійна нормалізація тексту: прибирає пробіли/табуляції ТІЛЬКИ на початку і в кінці + підтримує укр. регістр
+// Надійна нормалізація тексту: прибирає зайві пробіли та переводить у нижній регістр
 std::string normalizeText(const std::string& str) {
     size_t first = str.find_first_not_of(" \t\n\r");
     if (first == std::string::npos) return "";
@@ -228,9 +212,10 @@ void sendLocalPhoto(const std::string& token, const std::string& chatId, const s
 
 std::string getWeatherFull(bool isTomorrow = false) {
     if (!isCitySet || currentCity.empty()) {
-        return "⚠️ *Введіть місто чи область!*\n\nНадішліть назву у форматі:\n`місто Київ` або `область Івано-Франківська`\n*(можна без двокрапки або з нею)*.";
+        return "⚠️ *Місто не встановлено!*\n\nНадішліть назву у форматі:\n`місто Київ` або `область Івано-Франківська`";
     }
 
+    // Запит до wttr.in з українською мовою та форматуванням
     std::string url = "https://wttr.in/" + currentCity + "?format=Година:+%T\\nПогода:+%C\\nТемпература:+%t\\nВітер:+%w\\nОпади:+%p\\n---%0A&lang=uk";
     std::string content = execCurl(url);
 
@@ -331,7 +316,7 @@ int main() {
 
                     std::string msgText = decodeUnicode(rawMsgText);
                     std::string cleanText = normalizeText(msgText); 
-                    std::string lowerRawMsg = toLowerUa(msgText);
+                    std::string lowerRaw = toLowerUa(msgText);
 
                     std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
 
@@ -348,26 +333,38 @@ int main() {
                     bool isWeatherToday  = (cleanText == "погода сьогодні");
                     bool isWeatherTomorrow = (cleanText == "погода завтра");
                     
-                    bool isSetCity = (lowerRawMsg.rfind("місто", 0) == 0) || 
-                                     (lowerRawMsg.rfind("city", 0) == 0) || 
-                                     (lowerRawMsg.rfind("область", 0) == 0);
+                    // Перевірка на встановлення/зміну міста чи області незалежно від регістру та пробілів у кінці
+                    bool isSetCity = (lowerRaw.rfind("місто", 0) == 0) || 
+                                     (lowerRaw.rfind("city", 0) == 0) || 
+                                     (lowerRaw.rfind("область", 0) == 0);
 
                     if (isSetCity) {
                         std::string cityArg = msgText;
-                        if (lowerRawMsg.rfind("місто", 0) == 0) cityArg = msgText.substr(5);
-                        else if (lowerRawMsg.rfind("область", 0) == 0) cityArg = msgText.substr(7);
-                        else if (lowerRawMsg.rfind("city", 0) == 0) cityArg = msgText.substr(4);
+                        if (lowerRaw.rfind("місто", 0) == 0) cityArg = msgText.substr(5);
+                        else if (lowerRaw.rfind("область", 0) == 0) cityArg = msgText.substr(7);
+                        else if (lowerRaw.rfind("city", 0) == 0) cityArg = msgText.substr(4);
 
+                        // Очищаємо зайві пробіли / символи на початку та в кінці після слова «місто»
                         size_t firstValid = cityArg.find_first_not_of(" :\t\n\r");
                         if (firstValid != std::string::npos) {
-                            currentCity = normalizeText(cityArg.substr(firstValid));
+                            std::string rawCityName = cityArg.substr(firstValid);
+                            // Зрізаємо кінцеві пробіли або нові рядки
+                            size_t lastValid = rawCityName.find_last_not_of(" \t\n\r");
+                            if (lastValid != std::string::npos) {
+                                rawCityName = rawCityName.substr(0, lastValid + 1);
+                            }
+
+                            currentCity = rawCityName;
                             if (!currentCity.empty()) {
-                                currentCity[0] = toupper(currentCity[0]);
+                                currentCity[0] = toupper(currentCity[0]); // Перша літера велика для сервісу погоди
                             }
                             isCitySet = true;
-                            sendMessage(token, chatId, "✅ Локацію успішно збережено: *" + currentCity + "*\nТепер можете запитувати погоду командами «Погода сьогодні» чи «Погода завтра»!");
+                            
+                            // Автоматично одразу відправляємо погоду для зручності
+                            std::string replyText = "✅ Локацію змінено на: *" + currentCity + "*\n\n" + getWeatherFull(false);
+                            sendMessage(token, chatId, replyText);
                         } else {
-                            sendMessage(token, chatId, "⚠️ Будь ласка, вкажіть назву після слова місто/область (наприклад: `місто Київ` або `область Івано-Франківська`).");
+                            sendMessage(token, chatId, "⚠️ Будь ласка, вкажіть назву після слова місто/область (наприклад: `місто Київ` або `область Львівська`).");
                         }
                     }
                     else if (isWeatherToday) {
@@ -393,7 +390,7 @@ int main() {
                             "1. 💻 *Дистанційка* — Zoom\n"
                             "2. 📋 *Дедлайни* — Google Classroom\n"
                             "3. ☀️ *Погода сьогодні / завтра*\n"
-                            "4. 🏙 *місто [Назва]* або *область [Назва]*\n"
+                            "4. 🏙 *місто [Назва]* або *область [Назва]* (автозміна)\n"
                             "5. 📱 *Розклад* — розклад ПНУ\n"
                             "6. 🔔 *Дзвінки* — розклад дзвінків\n"
                             "7. 🌅 *Добрий ранок* / 🇺🇦 *Слава Україні*\n"
@@ -410,7 +407,7 @@ int main() {
                         sendMessage(token, chatId, "Добрий ранок! Бажаю продуктивного дня! ☕️");
                     }
                     else if (isIntro) {
-                        sendMessage(token, chatId, "Привіт! Я ваш телеграм-бот Живчик, створений на C++!");
+                        sendMessage(chatId, "Привіт! Я ваш телеграм-бот Живчик, створений на C++!");
                     }
                     else if (isSlava) {
                         sendMessage(token, chatId, "Героям Слава! 🇺🇦");

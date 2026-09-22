@@ -235,8 +235,8 @@ std::string getWeatherHourly() {
         return "⚠️ Спочатку вкажіть місто! Напишіть, наприклад:\n`Місто Київ` або `Місто Львів`";
     }
 
-    // Запитуємо формат з однією строкою або чистий текст (format=3 дає короткий огляд, або формат без графіки)
-    std::string content = execCurl("[https://wttr.in/](https://wttr.in/)" + currentCity + "?format=2&lang=uk");
+    // Виправлене посилання без зайвих тегів форматування
+    std::string content = execCurl("https://wttr.in/" + currentCity + "?format=2&lang=uk");
 
     if (!content.empty() && content.find("<html>") == std::string::npos) {
         return "🌤 *Погода у місті " + currentCity + ":*\n" + content;
@@ -244,6 +244,7 @@ std::string getWeatherHourly() {
 
     return "❌ Не вдалося знайти інформацію для міста: *" + currentCity + "*. Перевірте правильність написання.";
 }
+
 int main() {
 #ifdef _WIN32
     SetConsoleOutputCP(65001);

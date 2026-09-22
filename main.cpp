@@ -7,8 +7,8 @@
 #include <thread>
 #include <chrono>
 #include <ctime>
-#cstdio>
-#array>
+#include <cstdio>
+#include <array>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -17,7 +17,7 @@
 std::string currentCity = "";
 bool isCitySet = false;
 
-// Функція для виконання curl запиту та отримання результату в рядок
+// Функція для виконання curl запиту через popen
 std::string execCurl(const std::string& url) {
     std::string cmd = "curl -s \"" + url + "\"";
     std::array<char, 128> buffer;
@@ -203,7 +203,6 @@ std::string getWeatherFull(bool isTomorrow = false) {
         return header + content;
     }
 
-    // Резервний варіант
     std::string fallbackContent = execCurl("https://wttr.in/" + currentCity + "?0&lang=uk");
     if (!fallbackContent.empty()) {
         return "☀️ *Прогноз погоди (" + currentCity + ")*:\n```\n" + fallbackContent + "\n```";
@@ -304,7 +303,7 @@ int main() {
                     bool isSchedule  = (cleanText == "розклад") || (cleanText == "/schedule");
                     bool isBells     = (cleanText == "дзвінки") || (cleanText == "розклад дзвінків") || (cleanText == "/bells");
                     bool isMorning   = (cleanText == "добрий ранок");
-                    bool isIntro     = (cleanText == "представся") || (cleanText == "хто ty");
+                    bool isIntro     = (cleanText == "представся") || (cleanText == "хто ти");
                     bool isSlava     = (cleanText == "слава україні");
                     bool isGreeting  = (cleanText == "привіт живчик") || (cleanText == "привіт");
                     

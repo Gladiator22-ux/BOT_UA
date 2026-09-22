@@ -37,36 +37,50 @@ std::string execCurl(const std::string& url) {
     return result;
 }
 
+// Надійна функція переведення українських і латинських літер у нижній регістр
 std::string toLowerUa(std::string str) {
-    std::transform(str.begin(), str.end(), str.begin(), [](unsigned char c) {
-        return std::tolower(c);
-    });
-
-    for (size_t i = 0; i < str.length() - 1; ++i) {
-        unsigned char b1 = str[i];
-        unsigned char b2 = str[i + 1];
-
-        if (b1 == 0xD0 && b2 >= 0x90 && b2 <= 0xAF) {
-            str[i + 1] = b2 + 0x20;
+    for (size_t i = 0; i < str.length(); ++i) {
+        unsigned char c = str[i];
+        // Латиниця та базові символи
+        if (c >= 'A' && c <= 'Z') {
+            str[i] = c + 32;
         }
-        else if (b1 == 0xD0 && b2 == 0x84) { str[i] = 0xD1; str[i + 1] = 0x94; } 
-        else if (b1 == 0xD0 && b2 == 0x86) { str[i] = 0xD1; str[i + 1] = 0x96; } 
-        else if (b1 == 0xD0 && b2 == 0x87) { str[i] = 0xD1; str[i + 1] = 0x97; } 
-        else if (b1 == 0xD0 && b2 == 0x83) { str[i] = 0xD1; str[i + 1] = 0x93; } 
-        else if (b1 == 0xD0 && b2 >= 0x80 && b2 <= 0x8F) {
-            str[i + 1] = b2 + 0x10; 
+        // Кириليця UTF-8 (опрацювання байтів)
+        else if (i + 1 < str.length()) {
+            unsigned char b1 = str[i];
+            unsigned char b2 = str[i + 1];
+
+            // Великі літери А-Я (байт 0xD0, діапазон 0x90 - 0xAF) -> переводимо в малі (0xD0, 0xB0 - 0xCF)
+            if (b1 == 0xD0 && b2 >= 0x90 && b2 <= 0xAF) {
+                str[i + 1] = b2 + 0x20;
+            }
+            // Особливі літери: Є, І, Ї, Ґ
+            else if (b1 == 0xD0 && b2 == 0x84) { str[i] = 0xD1; str[i + 1] = 0x94; } // Є -> є
+            else if (b1 == 0xD0 && b2 == 0x86) { str[i] = 0xD1; str[i + 1] = 0x96; } // І -> і
+            else if (b1 == 0xD0 && b2 == 0x87) { str[i] = 0xD1; str[i + 1] = 0x97; } // Ї -> ї
+            else if (b1 == 0xD0 && b2 == 0x83) { str[i] = 0xD1; str[i + 1] = 0x93; } // Ґ -> ґ
+            // Великі літери Р-Я (байт 0xD1, діапазон 0x80 - 0x8F) -> переводимо в малі (0xD1, 0x90 - 0x9F)
+            else if (b1 == 0xD1 && b2 >= 0x80 && b2 <= 0x8F) {
+                str[i + 1] = b2 + 0x10;
+            }
         }
     }
     return str;
 }
 
+// Нормалізація: нижній регістр + видалення пробілів на початку, в кінці та зайвих усередині
 std::string normalizeText(const std::string& str) {
     std::string lower = toLowerUa(str);
+    
+    // Видаляємо пробіли, табуляцію та переноси рядків на початку
     size_t first = lower.find_first_not_of(" \t\n\r");
     if (first == std::string::npos) return "";
+    
+    // Видаляємо пробіли в кінці
     size_t last = lower.find_last_not_of(" \t\n\r");
     std::string trimmed = lower.substr(first, (last - first + 1));
     
+    // Згортаємо подвійні пробіли всередині в один
     std::string result = "";
     bool lastWasSpace = false;
     for (char c : trimmed) {
@@ -427,7 +441,7 @@ int main() {
 
     std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
 
-    std::cout << "🤖 Бот «Живчик» (Івано-Франківськ - повний день) запущено!" << std::endl;
+    std::cout << "🤖 Бот «Живчик» запущено!" << std::endl;
 
     long long currentOffset = 0; 
     long long lastProcessedUpdateId = -1;
@@ -471,7 +485,7 @@ int main() {
                         std::cout << "📩 Отримано: " << msgText << std::endl;
                         std::cout << "🧹 Нормалізовано: " << cleanText << std::endl;
 
-                        // Перевірка команд (незалежно від регістру та пробілів)
+                        // Перевірка команд (працює з великої/малої літери, з пробілом у кінці чи без)
                         if (cleanText.find("старт") == 0 || cleanText.find("/start") == 0) {
                             std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
                                                    "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"

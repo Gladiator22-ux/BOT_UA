@@ -1,8 +1,8 @@
 FROM gcc:latest
 
-# Встановлюємо необхідні системні пакети для роботи libcurl
+# Встановлюємо лише утиліту curl в операційну систему контейнера
 RUN apt-get update && apt-get install -y \
-    libcurl4-openssl-dev \
+    curl \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
@@ -10,7 +10,7 @@ WORKDIR /app
 
 COPY . /app
 
-# Правильний порядок лінківки: спочатку файл, потім прапорець бібліотеки
-RUN g++ -std=c++17 main.cpp -o bot_app -lcurl
+# Компіляція проходить миттєво без жодних додаткових бібліотек (-lcurl)
+RUN g++ -std=c++17 main.cpp -o bot_app
 
 CMD ["./bot_app"]

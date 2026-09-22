@@ -12,9 +12,6 @@
 #include <windows.h>
 #endif
 
-// Фіксована локація — тільки Івано-Франківськ
-std::string currentLocation = "Івано-Франківськ";
-
 long long lastWeatherMessageId = 0;
 long long lastWeatherChatId = 0;
 int lastSentDay = -1;
@@ -233,8 +230,7 @@ std::string getArrayElement(const std::string& json, const std::string& arrayKey
     return json.substr(start, end - start);
 }
 
-std::string getIvanoFrankivskWeather() {
-    // Точні координати Івано-Франківска
+std::string getFullDayWeather() {
     double lat = 48.9226;
     double lon = 24.7111;
     std::string fullPlaceName = "Івано-Франківськ (Івано-Франківський район)";
@@ -277,7 +273,6 @@ std::string getIvanoFrankivskWeather() {
 
     time_t now = time(0);
     tm* ltm = localtime(&now);
-    int currentHour = ltm->tm_hour;
     char dateBuffer[20];
     strftime(dateBuffer, sizeof(dateBuffer), "%d.%m.%Y", ltm);
 
@@ -293,19 +288,18 @@ std::string getIvanoFrankivskWeather() {
     result += "Якість повітря 🌳 6 AQI\n";
     result += "Магнітні бурі 👌 1 K-index\n\n";
     
-    result += "Годинний прогноз\n";
+    result += "Прогноз на весь день (00:00 - 23:00)\n";
 
-    for (int i = 1; i <= 6; ++i) {
-        int targetHour = (currentHour + i) % 24;
-        std::string hourStr = (targetHour < 10 ? "0" : "") + std::to_string(targetHour) + ":00";
-        int arrayIndex = currentHour + i; 
+    // Проходимо по всіх 24 годинах доби (від 0 до 23)
+    for (int i = 0; i < 24; ++i) {
+        std::string hourStr = (i < 10 ? "0" : "") + std::to_string(i) + ":00";
         
-        std::string hTemp = getArrayElement(resp, "temperature_2m", arrayIndex);
-        std::string hWind = getArrayElement(resp, "wind_speed_10m", arrayIndex);
-        std::string hWindDir = getArrayElement(resp, "wind_direction_10m", arrayIndex);
-        std::string hPrec = getArrayElement(resp, "precipitation", arrayIndex);
-        std::string hPrecProb = getArrayElement(resp, "precipitation_probability", arrayIndex);
-        std::string hCode = getArrayElement(resp, "weather_code", arrayIndex);
+        std::string hTemp = getArrayElement(resp, "temperature_2m", i);
+        std::string hWind = getArrayElement(resp, "wind_speed_10m", i);
+        std::string hWindDir = getArrayElement(resp, "wind_direction_10m", i);
+        std::string hPrec = getArrayElement(resp, "precipitation", i);
+        std::string hPrecProb = getArrayElement(resp, "precipitation_probability", i);
+        std::string hCode = getArrayElement(resp, "weather_code", i);
 
         std::string hIcon, hDesc;
         int codeVal = 0;
@@ -316,12 +310,12 @@ std::string getIvanoFrankivskWeather() {
         try { wDirVal = std::stod(hWindDir); } catch(...) {}
 
         if (!hTemp.empty()) {
-            result += hourStr + " " + hIcon + " +" + hTemp + "°C, " + getWindDirection(wDirVal) + " " + hWind + " м/с.\n";
+            result += hourStr + " " + hIcon + " +" + hTemp + "°C, " + getWindDirection(wDirVal) + " " + hWind + " м/с.";
             if (!hPrec.empty() && hPrec != "0" && hPrec != "0.0") {
-                result += "опади " + hPrec + "мм";
-                if (!hPrecProb.empty()) result += ", ~" + hPrecProb + "%";
-                result += "\n";
+                result += " опади: " + hPrec + "мм";
+                if (!hPrecProb.empty()) result += " (~" + hPrecProb + "%)";
             }
+            result += "\n";
         }
     }
 
@@ -337,7 +331,7 @@ int main() {
 
     std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
 
-    std::cout << "🤖 Бот «Живчик» (Івано-Франківськ) успішно запущено!" << std::endl;
+    std::cout << "🤖 Бот «Живчик» (Івано-Франківськ - повний день) запущено!" << std::endl;
 
     long long currentOffset = 0; 
     long long lastProcessedUpdateId = -1;
@@ -350,16 +344,14 @@ int main() {
         int currentMin = ltm->tm_min;
         int currentDay = ltm->tm_mday;
 
-        // Автоматичне видалення вчорашньої погоди о 06:30
         if (currentHour == 6 && currentMin == 30 && lastSentDay == currentDay && lastWeatherMessageId != 0) {
             deleteMessage(token, lastWeatherChatId, lastWeatherMessageId);
             lastWeatherMessageId = 0;
         }
 
-        // Автоматичне надсилання свіжої погоди о 07:00 ранку
         if (currentHour == 7 && currentMin == 0 && lastSentDay != currentDay && activeChatIdForCron != 0) {
             lastSentDay = currentDay;
-            std::string weatherReport = getIvanoFrankivskWeather();
+            std::string weatherReport = getFullDayWeather();
             lastWeatherMessageId = sendMessageAndGetId(token, std::to_string(activeChatIdForCron), weatherReport);
             lastWeatherChatId = activeChatIdForCron;
         }
@@ -387,9 +379,8 @@ int main() {
 
                         std::cout << "📩 Отримано: " << msgText << std::endl;
 
-                        // Реагуємо на слово "погода"
                         if (cleanText.find("погода") != std::string::npos) {
-                            std::string weatherReport = getIvanoFrankivskWeather();
+                            std::string weatherReport = getFullDayWeather();
                             sendMessageAndGetId(token, chatIdStr, weatherReport);
                         }
                     }

@@ -16,6 +16,10 @@ long long lastWeatherMessageId = 0;
 long long lastWeatherChatId = 0;
 int lastSentDay = -1;
 
+// Змінні для настроюваного часу видалення ранкового повідомлення (за замовчуванням 06:30)
+int deleteHour = 6;
+int deleteMinute = 30;
+
 std::string execCurl(const std::string& url) {
     std::string tempFilename = "curl_temp_" + std::to_string(rand()) + ".txt";
     std::string cmd = "curl -s \"" + url + "\" > " + tempFilename;
@@ -325,7 +329,6 @@ std::string getFullDayWeather() {
     return result;
 }
 
-// Функція для отримання погоди на завтра
 std::string getTomorrowWeather() {
     double lat = 48.9226;
     double lon = 24.7111;
@@ -340,7 +343,7 @@ std::string getTomorrowWeather() {
         return "⚠️ Помилка отримання даних від погодного сервера.";
     }
 
-    time_t now = time(0) + 86400; // Додаємо 24 години для завтрашньої дати
+    time_t now = time(0) + 86400; 
     tm* ltm = localtime(&now);
     char dateBuffer[20];
     strftime(dateBuffer, sizeof(dateBuffer), "%d.%m.%Y", ltm);
@@ -348,7 +351,6 @@ std::string getTomorrowWeather() {
     std::string result = "Погода на завтра: " + fullPlaceName + ", " + std::string(dateBuffer) + "\n\n";
     result += "Прогноз на весь день (00:00 - 23:00)\n";
 
-    // Цикл для завтрашнього дня (години з 24 по 47)
     for (int i = 24; i < 48; ++i) {
         int hourIndex = i - 24;
         std::string hourStr = (hourIndex < 10 ? "0" : "") + std::to_string(hourIndex) + ":00";
@@ -403,7 +405,8 @@ int main() {
         int currentMin = ltm->tm_min;
         int currentDay = ltm->tm_mday;
 
-        if (currentHour == 6 && currentMin == 30 && lastSentDay == currentDay && lastWeatherMessageId != 0) {
+        // Видалення за динамічним часом deleteHour:deleteMinute
+        if (currentHour == deleteHour && currentMin == deleteMinute && lastSentDay == currentDay && lastWeatherMessageId != 0) {
             deleteMessage(token, lastWeatherChatId, lastWeatherMessageId);
             lastWeatherMessageId = 0;
         }
@@ -438,11 +441,32 @@ int main() {
 
                         std::cout << "📩 Отримано: " << msgText << std::endl;
 
-                        // Перевірка команд для погоди
-                        if (cleanText.find("завтра") != std::string::npos) {
+                        // Перевірка команд для зміни часу видалення або отримання погоди
+                        if (cleanText.find("видаляти о") != std::string::npos) {
+                            int h = -1, m = -1;
+                            size_t pos = cleanText.find("о ");
+                            if (pos != std::string::npos) {
+                                std::string timePart = cleanText.substr(pos + 2);
+                                if (sscanf(timePart.c_str(), "%d:%d", &h, &m) == 2) {
+                                    if (h >= 0 && h < 24 && m >= 0 && m < 60) {
+                                        deleteHour = h;
+                                        deleteMinute = m;
+                                        char buf[100];
+                                        sprintf(buf, "✅ Готово! Тепер старе повідомлення буде видалятися о %02d:%02d.", deleteHour, deleteMinute);
+                                        sendMessageAndGetId(token, chatIdStr, buf);
+                                    } else {
+                                        sendMessageAndGetId(token, chatIdStr, "⚠️ Некоректний час. Введіть у форматі: видаляти о 08:30");
+                                    }
+                                } else {
+                                    sendMessageAndGetId(token, chatIdStr, "⚠️ Використовуйте формат: видаляти о HH:MM (наприклад: видаляти о 07:15)");
+                                }
+                            }
+                        } 
+                        else if (cleanText.find("завтра") != std::string::npos) {
                             std::string weatherReport = getTomorrowWeather();
                             sendMessageAndGetId(token, chatIdStr, weatherReport);
-                        } else if (cleanText.find("погода") != std::string::npos) {
+                        } 
+                        else if (cleanText.find("погода") != std::string::npos) {
                             std::string weatherReport = getFullDayWeather();
                             sendMessageAndGetId(token, chatIdStr, weatherReport);
                         }

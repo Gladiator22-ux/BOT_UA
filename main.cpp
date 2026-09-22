@@ -438,7 +438,7 @@ int main() {
 
     std::cout << "🤖 Бот «Живчик» запущено!" << std::endl;
 
-    long long currentOffset = -1; // Виставлено -1 для скидання та синхронізації черги
+    long long currentOffset = -1;
     long long activeChatIdForCron = 0;
 
     while (true) {
@@ -493,8 +493,8 @@ int main() {
             std::cout << "📩 Отримано: " << msgText << std::endl;
             std::cout << "🧹 Нормалізовано: " << cleanText << std::endl;
 
-            // Перевірка команд
-            if (cleanText.find("старт") == 0 || cleanText.find("/start") == 0) {
+            // Перевірка команд з урахуванням початку рядка, щоб випадкові слова в реченні не тригерили бота
+            if (cleanText == "старт" || cleanText == "/start") {
                 std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
                                        "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
                                        "📅 **погода завтра** — прогноз погоди на весь наступний день;\n"
@@ -505,14 +505,14 @@ int main() {
                                        "ℹ️ **старт** — показати цей список команд.";
                 sendMessageAndGetId(token, chatIdStr, helpText);
             }
-            else if (cleanText.find("добрий ранок") != std::string::npos) {
+            else if (cleanText == "добрий ранок") {
                 sendMessageAndGetId(token, chatIdStr, "☀️ Доброго ранку! Гарного та продуктивного дня! 😊");
             }
-            else if (cleanText.find("погода завтра") != std::string::npos) {
+            else if (cleanText == "погода завтра") {
                 std::string weatherReport = getTomorrowWeather();
                 sendMessageAndGetId(token, chatIdStr, weatherReport);
             }
-            else if (cleanText.find("дистанційка") != std::string::npos) {
+            else if (cleanText == "дистанційка") {
                 std::string distText = "💻 Дистанційне навчання (Zoom)\n\n🔗 Посилання на дистанційне підключення до навчання:\nhttps://us02web.zoom.us/j/89606571415?pwd=fjpuGtJ8s0JP8YouXnuUx2o3iaQ5IC.1";
                 sendMessageAndGetId(token, chatIdStr, distText);
             }
@@ -543,7 +543,7 @@ int main() {
                     sendMessageAndGetId(token, chatIdStr, "⚠️ Будь ласка, вкажіть текст дедлайну після команди.");
                 }
             }
-            else if (cleanText.find("погода") != std::string::npos) {
+            else if (cleanText == "погода") {
                 std::string weatherReport = getFullDayWeather();
                 sendMessageAndGetId(token, chatIdStr, weatherReport);
             }

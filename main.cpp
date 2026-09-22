@@ -235,7 +235,6 @@ std::string getFullDayWeather() {
     double lon = 24.7111;
     std::string fullPlaceName = "Івано-Франківськ (Івано-Франківський район)";
 
-    // Додаємо wind_speed_unit=ms, щоб швидкість відразу була в метрах за секунду
     std::string url = "https://api.open-meteo.com/v1/forecast?latitude=" + std::to_string(lat) + 
                       "&longitude=" + std::to_string(lon) + 
                       "&current=temperature_2m,relative_humidity_2m,apparent_temperature,surface_pressure,wind_speed_10m,wind_direction_10m,weather_code&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m&daily=sunrise,sunset&wind_speed_unit=ms&timezone=auto";
@@ -245,7 +244,6 @@ std::string getFullDayWeather() {
         return "⚠️ Помилка отримання даних від погодного сервера.";
     }
 
-    // Витягуємо поточні значення з блоку "current"
     size_t currentPos = resp.find("\"current\":");
     std::string currentBlock = (currentPos != std::string::npos) ? resp.substr(currentPos, 300) : resp;
 
@@ -326,6 +324,64 @@ std::string getFullDayWeather() {
     result += "\n🔗 Джерело: https://sinoptik.ua/pohoda/ivano-frankivsk";
     return result;
 }
+
+// Функція для отримання погоди на завтра
+std::string getTomorrowWeather() {
+    double lat = 48.9226;
+    double lon = 24.7111;
+    std::string fullPlaceName = "Івано-Франківськ (Івано-Франківський район)";
+
+    std::string url = "https://api.open-meteo.com/v1/forecast?latitude=" + std::to_string(lat) + 
+                      "&longitude=" + std::to_string(lon) + 
+                      "&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m&wind_speed_unit=ms&timezone=auto";
+
+    std::string resp = execCurl(url);
+    if (resp.empty() || resp.find("hourly") == std::string::npos) {
+        return "⚠️ Помилка отримання даних від погодного сервера.";
+    }
+
+    time_t now = time(0) + 86400; // Додаємо 24 години для завтрашньої дати
+    tm* ltm = localtime(&now);
+    char dateBuffer[20];
+    strftime(dateBuffer, sizeof(dateBuffer), "%d.%m.%Y", ltm);
+
+    std::string result = "Погода на завтра: " + fullPlaceName + ", " + std::string(dateBuffer) + "\n\n";
+    result += "Прогноз на весь день (00:00 - 23:00)\n";
+
+    // Цикл для завтрашнього дня (години з 24 по 47)
+    for (int i = 24; i < 48; ++i) {
+        int hourIndex = i - 24;
+        std::string hourStr = (hourIndex < 10 ? "0" : "") + std::to_string(hourIndex) + ":00";
+        
+        std::string hTemp = getArrayElement(resp, "temperature_2m", i);
+        std::string hWind = getArrayElement(resp, "wind_speed_10m", i);
+        std::string hWindDir = getArrayElement(resp, "wind_direction_10m", i);
+        std::string hPrec = getArrayElement(resp, "precipitation", i);
+        std::string hPrecProb = getArrayElement(resp, "precipitation_probability", i);
+        std::string hCode = getArrayElement(resp, "weather_code", i);
+
+        std::string hIcon, hDesc;
+        int codeVal = 0;
+        try { codeVal = std::stoi(hCode); } catch(...) {}
+        getWeatherIconAndDesc(codeVal, hIcon, hDesc);
+
+        double wDirVal = 0;
+        try { wDirVal = std::stod(hWindDir); } catch(...) {}
+
+        if (!hTemp.empty()) {
+            result += hourStr + " " + hIcon + " +" + hTemp + "°C, " + getWindDirection(wDirVal) + " " + hWind + " м/с.";
+            if (!hPrec.empty() && hPrec != "0" && hPrec != "0.0") {
+                result += " опади: " + hPrec + "мм";
+                if (!hPrecProb.empty()) result += " (~" + hPrecProb + "%)";
+            }
+            result += "\n";
+        }
+    }
+
+    result += "\n🔗 Джерело: https://sinoptik.ua/pohoda/ivano-frankivsk";
+    return result;
+}
+
 int main() {
 #ifdef _WIN32
     SetConsoleOutputCP(65001);
@@ -382,7 +438,11 @@ int main() {
 
                         std::cout << "📩 Отримано: " << msgText << std::endl;
 
-                        if (cleanText.find("погода") != std::string::npos) {
+                        // Перевірка команд для погоди
+                        if (cleanText.find("завтра") != std::string::npos) {
+                            std::string weatherReport = getTomorrowWeather();
+                            sendMessageAndGetId(token, chatIdStr, weatherReport);
+                        } else if (cleanText.find("погода") != std::string::npos) {
                             std::string weatherReport = getFullDayWeather();
                             sendMessageAndGetId(token, chatIdStr, weatherReport);
                         }

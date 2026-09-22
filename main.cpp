@@ -12,6 +12,7 @@
 #include <windows.h>
 #endif
 
+// Фіксована локація — тільки Івано-Франківськ
 std::string currentLocation = "Івано-Франківськ";
 
 long long lastWeatherMessageId = 0;
@@ -37,22 +38,6 @@ std::string execCurl(const std::string& url) {
     
     remove(tempFilename.c_str());
     return result;
-}
-
-void saveLocationToFile() {
-    std::ofstream out("location.txt");
-    if (out.is_open()) {
-        out << currentLocation;
-        out.close();
-    }
-}
-
-void loadLocationFromFile() {
-    std::ifstream in("location.txt");
-    if (in.is_open()) {
-        std::getline(in, currentLocation);
-        in.close();
-    }
 }
 
 std::string toLowerUa(std::string str) {
@@ -248,51 +233,11 @@ std::string getArrayElement(const std::string& json, const std::string& arrayKey
     return json.substr(start, end - start);
 }
 
-std::string getDetailedWeather(std::string locationNameInput) {
-    std::string searchKey = locationNameInput;
-    searchKey.erase(0, searchKey.find_first_not_of(" \t\n\r"));
-    searchKey.erase(searchKey.find_last_not_of(" \t\n\r") + 1);
-
-    double lat = 48.9226; // За замовчуванням Івано-Франківськ
+std::string getIvanoFrankivskWeather() {
+    // Точні координати Івано-Франківска
+    double lat = 48.9226;
     double lon = 24.7111;
-    std::string fullPlaceName = "Івано-Франківськ";
-
-    std::string lowerKey = toLowerUa(searchKey);
-
-    // Жорстко прописуємо координати для гарантованої роботи без збоїв геокодера в контейнері
-    if (lowerKey.find("івано-франківськ") != std::string::npos || lowerKey.find("івано франківськ") != std::string::npos) {
-        lat = 48.9226; lon = 24.7111; fullPlaceName = "Івано-Франківськ (Івано-Франківський район)";
-    }
-    else if (lowerKey.find("львів") != std::string::npos) {
-        lat = 49.8397; lon = 24.0297; fullPlaceName = "Львів (Львівський район)";
-    }
-    else if (lowerKey.find("київ") != std::string::npos) {
-        lat = 50.4501; lon = 30.5234; fullPlaceName = "Київ (Київська область)";
-    }
-    else if (lowerKey.find("болехів") != std::string::npos) {
-        lat = 49.0575; lon = 23.8617; fullPlaceName = "Болехів (Калуський район)";
-    }
-    else if (lowerKey.find("журавно") != std::string::npos) {
-        lat = 49.5167; lon = 24.2667; fullPlaceName = "Журавно (Стрийський район)";
-    }
-    else {
-        // Якщо це інше село/місто, робимо базовий запит через англійську або латинську транслітерацію/прямий запит
-        std::string geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=" + searchKey + "&count=1&language=uk&format=json";
-        std::string geoResp = execCurl(geoUrl);
-        if (geoResp.find("latitude") != std::string::npos) {
-            std::string latStr = extractJsonValue(geoResp, "latitude");
-            std::string lonStr = extractJsonValue(geoResp, "longitude");
-            std::string nameStr = extractJsonValue(geoResp, "name");
-            if (!latStr.empty() && !lonStr.empty()) {
-                lat = std::stod(latStr);
-                lon = std::stod(lonStr);
-                if (!nameStr.empty()) fullPlaceName = decodeUnicode(nameStr);
-            }
-        } else {
-            // Якщо сервер не зміг знайти через кирилицю в контейнері — повертаємо Івано-Франківськ як запасний варіант
-            fullPlaceName = searchKey + " (За замовчуванням: Івано-Франківськ)";
-        }
-    }
+    std::string fullPlaceName = "Івано-Франківськ (Івано-Франківський район)";
 
     std::string url = "https://api.open-meteo.com/v1/forecast?latitude=" + std::to_string(lat) + 
                       "&longitude=" + std::to_string(lon) + 
@@ -313,8 +258,8 @@ std::string getDetailedWeather(std::string locationNameInput) {
 
     std::string sunriseFull = extractJsonValue(resp, "sunrise");
     std::string sunsetFull = extractJsonValue(resp, "sunset");
-    std::string sunriseTime = (sunriseFull.length() >= 16) ? sunriseFull.substr(11, 5) : "07:00";
-    std::string sunsetTime = (sunsetFull.length() >= 16) ? sunsetFull.substr(11, 5) : "19:00";
+    std::string sunriseTime = (sunriseFull.length() >= 16) ? sunriseFull.substr(11, 5) : "07:07";
+    std::string sunsetTime = (sunsetFull.length() >= 16) ? sunsetFull.substr(11, 5) : "19:20";
 
     int pressureMmHg = 741;
     try {
@@ -380,7 +325,7 @@ std::string getDetailedWeather(std::string locationNameInput) {
         }
     }
 
-    result += "\n🔗 Джерело: https://sinoptik.ua/pohoda/" + toLowerUa(locationNameInput);
+    result += "\n🔗 Джерело: https://sinoptik.ua/pohoda/ivano-frankivsk";
     return result;
 }
 
@@ -391,9 +336,8 @@ int main() {
 #endif
 
     std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
-    loadLocationFromFile();
 
-    std::cout << "🤖 Бот «Живчик» працює стабільно!" << std::endl;
+    std::cout << "🤖 Бот «Живчик» (Івано-Франківськ) успішно запущено!" << std::endl;
 
     long long currentOffset = 0; 
     long long lastProcessedUpdateId = -1;
@@ -406,14 +350,16 @@ int main() {
         int currentMin = ltm->tm_min;
         int currentDay = ltm->tm_mday;
 
+        // Автоматичне видалення вчорашньої погоди о 06:30
         if (currentHour == 6 && currentMin == 30 && lastSentDay == currentDay && lastWeatherMessageId != 0) {
             deleteMessage(token, lastWeatherChatId, lastWeatherMessageId);
             lastWeatherMessageId = 0;
         }
 
+        // Автоматичне надсилання свіжої погоди о 07:00 ранку
         if (currentHour == 7 && currentMin == 0 && lastSentDay != currentDay && activeChatIdForCron != 0) {
             lastSentDay = currentDay;
-            std::string weatherReport = getDetailedWeather(currentLocation);
+            std::string weatherReport = getIvanoFrankivskWeather();
             lastWeatherMessageId = sendMessageAndGetId(token, std::to_string(activeChatIdForCron), weatherReport);
             lastWeatherChatId = activeChatIdForCron;
         }
@@ -438,39 +384,12 @@ int main() {
 
                         std::string msgText = decodeUnicode(rawMsgText);
                         std::string cleanText = normalizeText(msgText); 
-                        std::string lowerRaw = toLowerUa(msgText);
 
                         std::cout << "📩 Отримано: " << msgText << std::endl;
 
-                        bool isSetLocation = (lowerRaw.rfind("локація", 0) == 0);
-                        bool isWeather = (cleanText.find("погода") != std::string::npos);
-
-                        if (isSetLocation) {
-                            size_t spacePos = msgText.find(' ');
-                            if (spacePos != std::string::npos) {
-                                currentLocation = msgText.substr(spacePos + 1);
-                                saveLocationToFile();
-                                sendMessageAndGetId(token, chatIdStr, "✅ Локацію успішно збережено: *" + currentLocation + "*!\nТепер напиши просто *«Погода»*.");
-                            }
-                        }
-                        else if (isWeather) {
-                            std::string targetLoc = currentLocation;
-                            
-                            size_t spacePos = msgText.find(' ');
-                            if (spacePos != std::string::npos && cleanText.length() > 6) {
-                                std::string arg = msgText.substr(spacePos + 1);
-                                std::string argLower = toLowerUa(arg);
-                                
-                                if (argLower != "сьогодні" && argLower != "завтра" && argLower.rfind("сьогодні", 0) != 0) {
-                                    size_t todayPos = argLower.find(" сьогодні");
-                                    if (todayPos != std::string::npos) {
-                                        arg = arg.substr(0, todayPos);
-                                    }
-                                    targetLoc = arg;
-                                }
-                            }
-
-                            std::string weatherReport = getDetailedWeather(targetLoc);
+                        // Реагуємо на слово "погода"
+                        if (cleanText.find("погода") != std::string::npos) {
+                            std::string weatherReport = getIvanoFrankivskWeather();
                             sendMessageAndGetId(token, chatIdStr, weatherReport);
                         }
                     }

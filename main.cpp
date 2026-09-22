@@ -416,11 +416,24 @@ int main() {
 
                     if (updateId > lastProcessedUpdateId) {
                         lastProcessedUpdateId = updateId;
+                        currentOffset = updateId + 1;
 
-                        std::string rawMsgText = extractJsonValue(content, "text");
-                        std::string chatIdStr = extractChatId(content);
+                        // Перевіряємо, чи це саме звичайне повідомлення (ігноруємо edited_message тощо)
+                        size_t msgBlockPos = content.find("\"message\":");
+                        if (msgBlockPos == std::string::npos) {
+                            continue; // Якщо це не повідомлення, пропускаємо
+                        }
+                        
+                        std::string msgBlock = content.substr(msgBlockPos, 500);
+                        std::string rawMsgText = extractJsonValue(msgBlock, "text");
+                        std::string chatIdStr = extractChatId(msgBlock);
+                        
                         if (!chatIdStr.empty()) {
                             activeChatIdForCron = std::stoll(chatIdStr);
+                        }
+
+                        if (rawMsgText.empty()) {
+                            continue; // Якщо немає тексту, пропускаємо
                         }
 
                         std::string msgText = decodeUnicode(rawMsgText);

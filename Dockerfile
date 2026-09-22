@@ -1,18 +1,19 @@
-FROM ubuntu:22.04
+# Використовуємо легкий образ Linux із встановленим GCC
+FROM gcc:latest
 
-# Встановлюємо g++, утиліту curl та необхідні бібліотеки
+# Встановлюємо libcurl для роботи з мережею (curl)
 RUN apt-get update && apt-get install -y \
-    g++ \
-    curl \
     libcurl4-openssl-dev \
-    libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
+# Робоча директорія всередині контейнера
 WORKDIR /app
 
-COPY . .
+# Копіюємо вихідний код та файли даних у контейнер
+COPY . /app
 
-# Компіляція C++ коду
-RUN g++ main.cpp -o bot_app -lcurl -lssl -lcrypto -std=c++17
+# Компіляція C++ коду (тільки з -lcurl, без зайвих -lssl -lcrypto)
+RUN g++ main.cpp -o bot_app -lcurl -std=c++17
 
+# Запуск бота при стартові контейнера
 CMD ["./bot_app"]

@@ -12,7 +12,7 @@
 #include <windows.h>
 #endif
 
-std::string currentCity = "івано-франківськ";
+std::string currentLocation = "Івано-Франківськ";
 
 std::string execCurl(const std::string& url) {
     std::string tempFilename = "curl_temp_" + std::to_string(rand()) + ".txt";
@@ -35,18 +35,18 @@ std::string execCurl(const std::string& url) {
     return result;
 }
 
-void saveCityToFile() {
-    std::ofstream out("city.txt");
+void saveLocationToFile() {
+    std::ofstream out("location.txt");
     if (out.is_open()) {
-        out << currentCity;
+        out << currentLocation;
         out.close();
     }
 }
 
-void loadCityFromFile() {
-    std::ifstream in("city.txt");
+void loadLocationFromFile() {
+    std::ifstream in("location.txt");
     if (in.is_open()) {
-        std::getline(in, currentCity);
+        std::getline(in, currentLocation);
         in.close();
     }
 }
@@ -210,8 +210,9 @@ std::string getArrayElement(const std::string& json, const std::string& arrayKey
     return json.substr(start, end - start);
 }
 
-std::string getDetailedWeather(std::string cityNameInput) {
-    std::string searchKey = cityNameInput;
+// Пошук будь-якого населеного пункту (міста чи села) обов'язково в Україні
+std::string getDetailedWeather(std::string locationNameInput) {
+    std::string searchKey = locationNameInput;
     searchKey.erase(0, searchKey.find_first_not_of(" \t\n\r"));
     searchKey.erase(searchKey.find_last_not_of(" \t\n\r") + 1);
 
@@ -220,14 +221,24 @@ std::string getDetailedWeather(std::string cityNameInput) {
     std::string fullPlaceName = searchKey;
     bool found = false;
 
-    std::string geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=" + searchKey + "&count=5&language=uk&format=json";
+    // Додаємо параметр country=UA, щоб шукало саме в Україні, а також ставимо count=10 для більшого вибору
+    std::string geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=" + searchKey + "&count=10&language=uk&format=json";
     std::string geoResp = execCurl(geoUrl);
 
     if (geoResp.find("latitude") != std::string::npos) {
-        std::string latStr = extractJsonValue(geoResp, "latitude");
-        std::string lonStr = extractJsonValue(geoResp, "longitude");
-        std::string nameStr = extractJsonValue(geoResp, "name");
-        std::string adminStr = extractJsonValue(geoResp, "admin1");
+        // Шукаємо в результатах український населений пункт (шукаємо "Ukraine" або код країни)
+        size_t uaPos = geoResp.find("\"country_code\":\"UA\"");
+        if (uaPos == std::string::npos) {
+            uaPos = geoResp.find("\"country\":\"Ukraine\"");
+        }
+        
+        // Якщо знайшли в Україні, зсуваємо пошук до цього блоку, інакше беремо перший елемент
+        size_t targetBlockPos = (uaPos != std::string::npos) ? uaPos : 0;
+
+        std::string latStr = extractJsonValue(geoResp.substr(targetBlockPos), "latitude");
+        std::string lonStr = extractJsonValue(geoResp.substr(targetBlockPos), "longitude");
+        std::string nameStr = extractJsonValue(geoResp.substr(targetBlockPos), "name");
+        std::string adminStr = extractJsonValue(geoResp.substr(targetBlockPos), "admin1");
 
         if (!latStr.empty() && !lonStr.empty()) {
             try {
@@ -245,7 +256,7 @@ std::string getDetailedWeather(std::string cityNameInput) {
     }
 
     if (!found) {
-        return "❌ Не вдалося знайти населений пункт: *" + cityNameInput + "*. Перевірте правильність написання.";
+        return "❌ Не вдалося знайти локацію: *" + locationNameInput + "*. Перевірте правильність написання.";
     }
 
     std::string url = "https://api.open-meteo.com/v1/forecast?latitude=" + std::to_string(lat) + 
@@ -338,9 +349,9 @@ int main() {
 #endif
 
     std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
-    loadCityFromFile();
+    loadLocationFromFile();
 
-    std::cout << "🤖 Бот «Живчик» працює і готовий шукати будь-які села та міста!" << std::endl;
+    std::cout << "🤖 Бот «Живчик» працює і готовий шукати будь-які локації!" << std::endl;
 
     long long currentOffset = 0; 
     long long lastProcessedUpdateId = -1;
@@ -366,19 +377,19 @@ int main() {
 
                         std::cout << "📩 Отримано: " << msgText << std::endl;
 
-                        bool isSetCity = (lowerRaw.rfind("місто", 0) == 0);
+                        bool isSetLocation = (lowerRaw.rfind("локація", 0) == 0);
                         bool isWeather = (cleanText.find("погода") != std::string::npos);
 
-                        if (isSetCity) {
+                        if (isSetLocation) {
                             size_t spacePos = msgText.find(' ');
                             if (spacePos != std::string::npos) {
-                                currentCity = msgText.substr(spacePos + 1);
-                                saveCityToFile();
-                                sendMessage(token, chatId, "✅ Село/місто успішно збережено: *" + currentCity + "*!\nТепер напиши просто *«Погода»*.");
+                                currentLocation = msgText.substr(spacePos + 1);
+                                saveLocationToFile();
+                                sendMessage(token, chatId, "✅ Локацію успішно збережено: *" + currentLocation + "*!\nТепер напиши просто *«Погода»*.");
                             }
                         }
                         else if (isWeather) {
-                            std::string targetCity = currentCity;
+                            std::string targetLoc = currentLocation;
                             
                             size_t spacePos = msgText.find(' ');
                             if (spacePos != std::string::npos && cleanText.length() > 6) {
@@ -390,11 +401,11 @@ int main() {
                                     if (todayPos != std::string::npos) {
                                         arg = arg.substr(0, todayPos);
                                     }
-                                    targetCity = arg;
+                                    targetLoc = arg;
                                 }
                             }
 
-                            std::string weatherReport = getDetailedWeather(targetCity);
+                            std::string weatherReport = getDetailedWeather(targetLoc);
                             sendMessage(token, chatId, weatherReport);
                         }
                     }

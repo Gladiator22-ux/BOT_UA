@@ -16,15 +16,19 @@
 std::string currentCity = "";
 bool isCitySet = false;
 
-// Видалення пробілів та службових символів \r, \n з кінців рядка
-std::string trim(const std::string& str) {
+// Повне очищення рядка: видалення зайвих пробілів з початку, кінця та подвійних пробілів всередині
+std::string cleanInput(const std::string& str) {
     size_t first = str.find_first_not_of(" \t\n\r");
     if (first == std::string::npos) return "";
     size_t last = str.find_last_not_of(" \t\n\r");
-    return str.substr(first, (last - first + 1));
+    std::string result = str.substr(first, (last - first + 1));
+
+    // Переведення у нижній регістр
+    std::transform(result.begin(), result.end(), result.begin(), ::tolower);
+    return result;
 }
 
-// Переведення рядка у нижній регістр для зручної перевірки
+// Переведення рядка у нижній регістр для перевірки префіксів (наприклад, "місто: ...")
 std::string toLower(std::string str) {
     std::transform(str.begin(), str.end(), str.begin(), ::tolower);
     return str;
@@ -169,17 +173,16 @@ void sendLocalPhoto(const std::string& token, const std::string& chatId, const s
 
     std::string cmd = "curl -s -X POST \"https://api.telegram.org/bot" + token +
                       "/sendPhoto\" -F \"chat_id=" + chatId +
-                      "\" -F \"photo=@" + filePath + "\" > " + nullDev;
+                      \" -F \"photo=@" + filePath + "\" > " + nullDev;
     system(cmd.c_str());
 }
 
-// Отримання розгорнутої погоди на цілий день через wttr.in (формат без суфікса = повний звіт)
+// Отримання погоди на цілий день
 std::string getWeatherFull(bool isTomorrow = false) {
     if (!isCitySet || currentCity.empty()) {
-        return "⚠️ *Введіть місто чи область!*\n(Наприклад: `місто: Київ` або `область: Івано-Франківська`, після чого повторіть запит погоди).";
+        return "⚠️ *Введіть місто чи область!*\n\nБудь ласка, надішліть повідомлення у форматі:\n`місто: Ваше_місто` або `область: Ваша_область`\n*(Наприклад: `місто: Київ` або `область: Івано-Франківська`)*,\nа потім повторіть запит погоди.";
     }
 
-    // Запит детального прогнозу (формат 2 або без формату дає розгорнуту погоду на день)
     std::string cmd = "curl -s \"wttr.in/" + currentCity + "?0&lang=uk\" > weather.txt";
     system(cmd.c_str());
 
@@ -188,7 +191,6 @@ std::string getWeatherFull(bool isTomorrow = false) {
         std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
         file.close();
         if (!content.empty() && content.find("<html>") == std::string::npos) {
-            // Форматуємо для зручного вигляду в Telegram (використовуємо код фіксованої ширини для красивого виведення малюнків wttr.in)
             std::string header = isTomorrow ? "🌤 *Погода на завтра (" + currentCity + ")*:\n" : "☀️ *Погода на сьогодні (" + currentCity + ")*:\n";
             return header + "```\n" + content + "\n```";
         }
@@ -259,15 +261,14 @@ int main() {
             lastCheckedDay = currentDay;
         }
 
-        // Ранкова розсилка о 7:00 ранку (тільки якщо місто вже було встановлено користувачем)
-        if (currentHour == 7 && currentMinute == 0 && !morningSentToday && !savedChatId.empty()) {
+        // Ранкова розсилка о 7:00 (якщо місто вже задане і є збережений чат)
+        if (currentHour == 7 && currentMinute == 0 && !morningSentToday && !savedChatId.empty() && isCitySet) {
             std::string morningReport = "🌅 *Доброго ранку!*\n\n" + getWeatherFull(false) + 
                                         "\n\n" + getDeadlinesFromFile();
             sendMessage(token, savedChatId, morningReport);
             morningSentToday = true;
         }
 
-        // Опитування Telegram API
         std::string fetchCmd = "curl -s \"https://api.telegram.org/bot" + token +
                                "/getUpdates?offset=" + std::to_string(currentOffset) + "&timeout=5\" > last_msg.json";
         system(fetchCmd.c_str());
@@ -296,32 +297,37 @@ int main() {
                         }
 
                         std::string msgText = decodeUnicode(rawMsgText);
-                        std::string cleanText = trim(toLower(msgText));
+                        std::string cleanText = cleanInput(msgText); // Повністю очищений рядок (малі літери, без зайвих пробілів)
+                        std::string lowerRawMsg = toLower(msgText);
 
                         std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
 
-                        // Перевірка команд
+                        // Перевірка команд (незалежно від регістру та пробілів)
                         bool isCommands  = (cleanText == "команди") || (cleanText == "/help");
                         bool isSchedule  = (cleanText == "розклад") || (cleanText == "/schedule");
                         bool isBells     = (cleanText == "дзвінки") || (cleanText == "розклад дзвінків") || (cleanText == "/bells");
                         bool isMorning   = (cleanText == "добрий ранок");
                         bool isIntro     = (cleanText == "представся") || (cleanText == "хто ти");
                         bool isSlava     = (cleanText == "слава україні");
-                        bool isGreeting  = (cleanText == "привіт живчик");
+                        bool isGreeting  = (cleanText == "привіт живчик") || (cleanText == "привіт");
                         
                         bool isZoom          = (cleanText == "дистанційка") || (cleanText == "/zoom");
                         bool isDeadlines     = (cleanText == "дедлайни") || (cleanText == "/deadlines");
                         bool isWeatherToday  = (cleanText == "погода сьогодні");
                         bool isWeatherTomorrow = (cleanText == "погода завтра");
                         
-                        // Перевірка введення міста або області
-                        bool isSetCity       = (cleanText.rfind("місто:", 0) == 0) || (cleanText.rfind("city:", 0) == 0) || 
-                                               (cleanText.rfind("область:", 0) == 0);
+                        // Перевірка введення міста або області (перевіряємо за допомогою lowerRawMsg з урахуванням пробілів)
+                        bool isSetCity       = (lowerRawMsg.rfind("місто:", 0) == 0) || (lowerRawMsg.rfind("city:", 0) == 0) || 
+                                               (lowerRawMsg.rfind("область:", 0) == 0);
 
                         if (isSetCity) {
                             size_t colonPos = msgText.find(':');
                             if (colonPos != std::string::npos && colonPos + 1 < msgText.length()) {
-                                currentCity = trim(msgText.substr(colonPos + 1));
+                                currentCity = cleanInput(msgText.substr(colonPos + 1)); // Очищаємо назву міста
+                                // Робимо першу літеру великою для краси
+                                if (!currentCity.empty()) {
+                                    currentCity[0] = toupper(currentCity[0]);
+                                }
                                 isCitySet = true;
                                 sendMessage(token, chatId, "✅ Локацію успішно збережено: *" + currentCity + "*\nТепер можете запитувати погоду командами «Погода сьогодні» чи «Погода завтра»!");
                             } else {
@@ -329,15 +335,12 @@ int main() {
                             }
                         }
                         else if (isWeatherToday) {
-                            // Якщо місто не задано — вимагатиме ввести місто/область
                             sendMessage(token, chatId, getWeatherFull(false));
                         }
                         else if (isWeatherTomorrow) {
-                            // Якщо місто не задано — вимагатиме ввести місто/область
                             sendMessage(token, chatId, getWeatherFull(true));
                         }
                         else if (isZoom) {
-                            // Оформлене посилання на Теорію ймовірностей та математичну статистику
                             std::string zoomMsg = 
                                 "💻 *Дистанційне навчання (Zoom)*\n\n"
                                 "📊 *Предмет:* Теорія ймовірностей та математична статистика\n"

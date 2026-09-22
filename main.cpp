@@ -464,11 +464,15 @@ int main() {
                         } 
                         else if (cleanText.find("завтра") != std::string::npos) {
                             std::string weatherReport = getTomorrowWeather();
-                            sendMessageAndGetId(token, chatIdStr, weatherReport);
+                            lastWeatherMessageId = sendMessageAndGetId(token, chatIdStr, weatherReport);
+                            lastWeatherChatId = std::stoll(chatIdStr);
+                            lastSentDay = currentDay;
                         } 
                         else if (cleanText.find("погода") != std::string::npos) {
                             std::string weatherReport = getFullDayWeather();
-                            sendMessageAndGetId(token, chatIdStr, weatherReport);
+                            lastWeatherMessageId = sendMessageAndGetId(token, chatIdStr, weatherReport);
+                            lastWeatherChatId = std::stoll(chatIdStr);
+                            lastSentDay = currentDay;
                         }
                     }
                 } catch (...) {}

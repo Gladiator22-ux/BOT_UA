@@ -14,9 +14,46 @@
 #include <windows.h>
 #endif
 
-// За замовчуванням встановимо місто
-std::string currentCity = "Ivano-Frankivsk";
-bool isCitySet = true;
+// Глобальні змінні
+std::string currentCity = "";
+std::string savedChatId = "";
+long long lastWeatherMessageId = 0; // Для видалення старого повідомлення погоди
+
+// Збереження міста у файл
+void saveCityToFile() {
+    std::ofstream out("city.txt");
+    if (out.is_open()) {
+        out << currentCity;
+        out.close();
+    }
+}
+
+// Завантаження міста з файлу
+void loadCityFromFile() {
+    std::ifstream in("city.txt");
+    if (in.is_open()) {
+        std::getline(in, currentCity);
+        in.close();
+    }
+}
+
+// Збереження ID останнього повідомлення погоди для видалення
+void saveWeatherMsgId(long long msgId) {
+    lastWeatherMessageId = msgId;
+    std::ofstream out("weather_msg_id.txt");
+    if (out.is_open()) {
+        out << lastWeatherMessageId;
+        out.close();
+    }
+}
+
+void loadWeatherMsgId() {
+    std::ifstream in("weather_msg_id.txt");
+    if (in.is_open()) {
+        in >> lastWeatherMessageId;
+        in.close();
+    }
+}
 
 std::string execCurl(const std::string& url) {
     std::string cmd = "curl -s \"" + url + "\"";
@@ -155,22 +192,9 @@ std::string extractChatId(const std::string& json) {
     return "";
 }
 
-std::string extractUserName(const std::string& json) {
-    size_t fromPos = json.find("\"from\":");
-    if (fromPos != std::string::npos) {
-        std::string fromBlock = json.substr(fromPos, 300);
-
-        std::string fname = extractJsonValue(fromBlock, "first_name");
-        if (!fname.empty()) return decodeUnicode(fname);
-
-        std::string uname = extractJsonValue(fromBlock, "username");
-        if (!uname.empty()) return decodeUnicode(uname);
-    }
-    return "Друже";
-}
-
-void sendMessage(const std::string& token, const std::string& chatId, const std::string& text, bool useMarkdown = true) {
-    if (chatId.empty()) return;
+// Функція надсилання повідомлення, яка повертає ID надісланого повідомлення (щоб потім можна було видалити)
+long long sendMessageAndGetId(const std::string& token, const std::string& chatId, const std::string& text) {
+    if (chatId.empty()) return 0;
 
     std::ofstream out("send_msg.txt", std::ios::binary);
     if (out.is_open()) {
@@ -184,59 +208,51 @@ void sendMessage(const std::string& token, const std::string& chatId, const std:
     std::string nullDev = "/dev/null";
 #endif
 
-    std::string parseModeParam = useMarkdown ? " -F \"parse_mode=Markdown\"" : "";
+    // Використовуємо формат звичайного текста або markdown (тут краще без маркдану для чистого виводу погоди wttr.in)
     std::string cmd = "curl -s -X POST \"https://api.telegram.org/bot" + token +
                       "/sendMessage\" -F \"chat_id=" + chatId +
-                      "\"" + parseModeParam + " -F \"text=<send_msg.txt\" > " + nullDev;
-    system(cmd.c_str());
+                      "\" -F \"text=<send_msg.txt\"";
+    
+    // Зберігаємо відповідь Telegram, щоб витягнути message_id
+    std::string response = execCurl("curl -s -X POST \"https://api.telegram.org/bot" + token +
+                                    "/sendMessage\" -F \"chat_id=" + chatId +
+                                    "\" -F \"text=<send_msg.txt\"");
+    
+    std::string msgIdStr = extractJsonValue(response, "message_id");
+    if (!msgIdStr.empty()) {
+        try {
+            return std::stoll(msgIdStr);
+        } catch (...) {}
+    }
+    return 0;
 }
 
-void sendLocalPhoto(const std::string& token, const std::string& chatId, const std::string& filePath) {
-    if (chatId.empty()) return;
-
+// Функція для видалення старого повідомлення бота
+void deleteMessage(const std::string& token, const std::string& chatId, long long messageId) {
+    if (chatId.empty() || messageId == 0) return;
 #ifdef _WIN32
     std::string nullDev = "nul";
 #else
     std::string nullDev = "/dev/null";
 #endif
-
-    std::string cmd = "curl -s -X POST \"https://api.telegram.org/bot" + token +
-                      "/sendPhoto\" -F \"chat_id=" + chatId +
-                      "\" -F \"photo=@" + filePath + "\" > " + nullDev;
-    system(cmd.c_str());
+    std::string url = "https://api.telegram.org/bot" + token + "/deleteMessage?chat_id=" + chatId + "&message_id=" + std::to_string(messageId);
+    execCurl(url);
 }
 
-std::string getWeatherFull(bool isTomorrow = false) {
+std::string getWeatherHourly() {
     if (currentCity.empty()) {
-        currentCity = "Ivano-Frankivsk";
+        return "⚠️ Спочатку вкажіть місто! Напишіть, наприклад:\n`Місто Київ` або `Місто Львів`";
     }
 
-    std::string url = "https://wttr.in/" + currentCity + "?format=Година:+%T\\nПогода:+%C\\nТемпература:+%t\\nВітер:+%w\\nОпади:+%p\\n---%0A&lang=uk";
-    std::string content = execCurl(url);
+    // Запит до wttr.in у форматі детального текстового прогнозу погоди на день (з годинами та опадами)
+    std::string url = "https://wttr.in/" + currentCity + "?format=3&lang=uk";
+    std::string content = execCurl("https://wttr.in/" + currentCity + "?0&lang=uk");
 
     if (!content.empty() && content.find("<html>") == std::string::npos) {
-        std::string header = isTomorrow ? "🌤 *Погода на завтра (" + currentCity + ")*:\n\n" : "☀️ *Погода на сьогодні (" + currentCity + ")*:\n\n";
-        return header + content;
+        return "🌤 *Детальний прогноз погоди (" + currentCity + ")*:\n```\n" + content + "\n```";
     }
 
-    std::string fallbackContent = execCurl("https://wttr.in/" + currentCity + "?0&lang=uk");
-    if (!fallbackContent.empty()) {
-        return "☀️ *Прогноз погоди (" + currentCity + ")*:\n```\n" + fallbackContent + "\n```";
-    }
-
-    return "❌ Не вдалося отримати прогноз погоди для локації: *" + currentCity + "*.";
-}
-
-std::string getDeadlinesFromFile() {
-    std::ifstream file("deadlines.txt");
-    if (file.is_open()) {
-        std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-        file.close();
-        if (!content.empty()) {
-            return "📋 *Актуальні дедлайни (Google Classroom):*\n\n" + content;
-        }
-    }
-    return "📋 *Дедлайни відсутні*\n(Файл `deadlines.txt` порожній або не знайдений).";
+    return "❌ Не вдалося знайти інформацію для міста: *" + currentCity + "*. Перевірте правильність написання.";
 }
 
 long long getInitialOffset(const std::string& token) {
@@ -259,13 +275,18 @@ int main() {
 #endif
 
     std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
+    
+    // Завантажуємо збережені дані
+    loadCityFromFile();
+    loadWeatherMsgId();
+
     long long currentOffset = getInitialOffset(token);
     long long lastProcessedUpdateId = -1;
 
-    std::string savedChatId = ""; 
     bool morningSentToday = false;
+    bool deletionDoneToday = false;
 
-    std::cout << "=== Бот Живчик успішно запущено! ===" << std::endl;
+    std::cout << "=== Бот Живчик успішно запущено та готовий до роботи! ===" << std::endl;
 
     while (true) {
         auto now = std::chrono::system_clock::now();
@@ -279,18 +300,32 @@ int main() {
         static int lastCheckedDay = -1;
         if (lastCheckedDay != currentDay) {
             morningSentToday = false;
+            deletionDoneToday = false;
             lastCheckedDay = currentDay;
         }
 
+        // О 6:30 ранку — видаляємо попереднє повідомлення про погоду
+        if (currentHour == 6 && currentMinute == 30 && !deletionDoneToday && !savedChatId.empty()) {
+            if (lastWeatherMessageId != 0) {
+                deleteMessage(token, savedChatId, lastWeatherMessageId);
+                saveWeatherMsgId(0);
+            }
+            deletionDoneToday = true;
+        }
+
+        // О 7:00 ранку — надсилаємо свіжу погоду на цілий день
         if (currentHour == 7 && currentMinute == 0 && !morningSentToday && !savedChatId.empty()) {
-            std::string morningReport = "🌅 *Доброго ранку!*\n\n" + getWeatherFull(false) + 
-                                        "\n\n" + getDeadlinesFromFile();
-            sendMessage(token, savedChatId, morningReport);
-            morningSentToday = true;
+            if (!currentCity.empty()) {
+                std::string morningWeather = "🌅 *Доброго ранку! Погода на сьогодні:*\n\n" + getWeatherHourly();
+                long long newMsgId = sendMessageAndGetId(token, savedChatId, morningWeather);
+                if (newMsgId != 0) {
+                    saveWeatherMsgId(newMsgId);
+                }
+                morningSentToday = true;
+            }
         }
 
         std::string content = execCurl("https://api.telegram.org/bot" + token + "/getUpdates?offset=" + std::to_string(currentOffset) + "&timeout=5");
-
         std::string currentUpdateIdStr = extractJsonValue(content, "update_id");
 
         if (!currentUpdateIdStr.empty() && currentUpdateIdStr != "0") {
@@ -303,7 +338,6 @@ int main() {
 
                     std::string rawMsgText = extractJsonValue(content, "text");
                     std::string chatId = extractChatId(content);
-                    std::string userName = extractUserName(content);
 
                     if (!chatId.empty()) {
                         savedChatId = chatId;
@@ -313,31 +347,17 @@ int main() {
                     std::string cleanText = normalizeText(msgText); 
                     std::string lowerRaw = toLowerUa(msgText);
 
-                    std::cout << "Отримано від [" << userName << "]: " << msgText << std::endl;
+                    std::cout << "Отримано повідомлення: " << msgText << std::endl;
 
-                    bool isCommands  = (cleanText == "команди") || (cleanText == "/help");
-                    bool isSchedule  = (cleanText == "розклад") || (cleanText == "/schedule");
-                    bool isBells     = (cleanText == "дзвінки") || (cleanText == "розклад дзвінків") || (cleanText == "/bells");
-                    bool isMorning   = (cleanText == "добрий ранок");
-                    bool isIntro     = (cleanText == "представся") || (cleanText == "хто ти");
-                    bool isSlava     = (cleanText == "слава україні");
-                    bool isGreeting  = (cleanText == "привіт живчик") || (cleanText == "привіт");
-                    
-                    bool isZoom          = (cleanText == "дистанційка") || (cleanText == "/zoom");
-                    bool isDeadlines     = (cleanText == "дедлайни") || (cleanText == "/deadlines");
-                    
-                    // ТЕПЕР ПРАЦЮЄ І НА "ПОГОДА" І НА "ПОГОДА СЬОГОДНІ"
-                    bool isWeatherToday  = (cleanText == "погода сьогодні") || (cleanText == "погода");
-                    bool isWeatherTomorrow = (cleanText == "погода завтра");
-                    
+                    // Перевірка на зміну міста: "місто [Назва]" або "область [Назва]"
                     bool isSetCity = (lowerRaw.rfind("місто", 0) == 0) || 
                                      (lowerRaw.rfind("city", 0) == 0) || 
                                      (lowerRaw.rfind("область", 0) == 0);
 
+                    bool isWeatherToday = (cleanText == "погода сьогодні") || (cleanText == "погода");
+
                     if (isSetCity) {
                         std::string cityArg = "";
-                        
-                        // ВАЖЛИВО: "місто" займає 10 байт в UTF-8, "область" - 14 байт.
                         if (lowerRaw.rfind("місто", 0) == 0 && msgText.length() >= 10) {
                             cityArg = msgText.substr(10);
                         } else if (lowerRaw.rfind("область", 0) == 0 && msgText.length() >= 14) {
@@ -355,65 +375,41 @@ int main() {
                             }
 
                             if (!rawCityName.empty()) {
+                                // Замінюємо пробіли на дефіси для коректного запиту сайту погоди
                                 for (char &c : rawCityName) {
                                     if (c == ' ') c = '-';
                                 }
 
                                 currentCity = rawCityName;
-                                isCitySet = true;
-                                
-                                std::string replyText = "✅ Локацію змінено!\n\n" + getWeatherFull(false);
-                                sendMessage(token, chatId, replyText);
+                                saveCityToFile(); // Зберігаємо назавжди
+
+                                std::string replyText = "✅ Місто успішно збережено як: *" + currentCity + "*!\n\nТепер можете написати **«Погода сьогодні»**.";
+                                sendMessageAndGetId(token, chatId, replyText);
                             }
                         }
                     }
                     else if (isWeatherToday) {
-                        sendMessage(token, chatId, getWeatherFull(false));
+                        if (currentCity.empty()) {
+                            sendMessageAndGetId(token, chatId, "⚠️ Ви ще не ввели місто! Напишіть у чат у такому форматі:\n`Місто Івано-Франківськ` (або будь-яке інше).");
+                        } else {
+                            // Якщо старе повідомлення про погоду було, перед надсиланням нового можемо видалити старе за бажанням користувача
+                            if (lastWeatherMessageId != 0) {
+                                deleteMessage(token, chatId, lastWeatherMessageId);
+                            }
+
+                            std::string weatherText = getWeatherHourly();
+                            long long newMsgId = sendMessageAndGetId(token, chatId, weatherText);
+                            if (newMsgId != 0) {
+                                saveWeatherMsgId(newMsgId);
+                            }
+                        }
                     }
-                    else if (isWeatherTomorrow) {
-                        sendMessage(token, chatId, getWeatherFull(true));
-                    }
-                    else if (isZoom) {
-                        std::string zoomMsg = 
-                            "💻 *Дистанційне навчання (Zoom)*\n\n"
-                            "📊 *Предмет:* Теорія ймовірностей та математична статистика\n"
-                            "🔗 *Посилання на лекцію/практичну:*\n"
-                            "[Підключитись до конференції Zoom](https://us02web.zoom.us/j/89606571415?pwd=fjpuGtJ8s0JP8YouXnuUx2o3iaQ5IC.1)";
-                        sendMessage(token, chatId, zoomMsg);
-                    }
-                    else if (isDeadlines) {
-                        sendMessage(token, chatId, getDeadlinesFromFile());
-                    }
-                    else if (isCommands) {
-                        std::string helpMsg =
-                            "🤖 *Доступні команди бота:*\n\n"
-                            "1. 💻 *Дистанційка* — Zoom\n"
-                            "2. 📋 *Дедлайни* — Google Classroom\n"
-                            "3. ☀️ *Погода / Погода сьогодні / завтра*\n"
-                            "4. 🏙 *місто [Назва]* або *область [Назва]* (автозміна)\n"
-                            "5. 📱 *Розклад* — розклад ПНУ\n"
-                            "6. 🔔 *Дзвінки* — розклад дзвінків\n"
-                            "7. 🌅 *Добрий ранок* / 🇺🇦 *Слава Україні*\n"
-                            "8. 📜 *Команди*";
-                        sendMessage(token, chatId, helpMsg);
-                    }
-                    else if (isBells) {
-                        sendLocalPhoto(token, chatId, "bells.jpg");
-                    }
-                    else if (isSchedule) {
-                        sendMessage(token, chatId, "📱 *Розклад занять ПНУ:*\nhttps://asu-srv.pnu.edu.ua/cgi-bin/timetable.cgi?n=700");
-                    }
-                    else if (isMorning) {
-                        sendMessage(token, chatId, "Добрий ранок! Бажаю продуктивного дня! ☕️");
-                    }
-                    else if (isIntro) {
-                        sendMessage(token, chatId, "Привіт! Я ваш телеграм-бот Живчик, створений на C++!");
-                    }
-                    else if (isSlava) {
-                        sendMessage(token, chatId, "Героям Слава! 🇺🇦");
-                    }
-                    else if (isGreeting) {
-                        sendMessage(token, chatId, "Привіт! 👋 Чим можу допомогти?");
+                    else if (cleanText == "команди" || cleanText == "/help") {
+                        std::string help = 
+                            "🤖 *Команди бота:*\n\n"
+                            "1. `Місто [Назва]` — встановити своє місто (працює для будь-якого міста світу)\n"
+                            "2. `Погода сьогодні` (або просто `Погода`) — отримати погоду на весь день по годинах\n";
+                        sendMessageAndGetId(token, chatId, help);
                     }
                 }
             } catch (...) {}

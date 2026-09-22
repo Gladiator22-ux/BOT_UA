@@ -60,12 +60,29 @@ std::string toLowerUa(std::string str) {
     return str;
 }
 
+// Повне очищення: приводить до нижнього регістру, прибирає зайві пробіли на початку та в кінці, а також згортає подвійні пробіли
 std::string normalizeText(const std::string& str) {
-    size_t first = str.find_first_not_of(" \t\n\r");
+    std::string lower = toLowerUa(str);
+    size_t first = lower.find_first_not_of(" \t\n\r");
     if (first == std::string::npos) return "";
-    size_t last = str.find_last_not_of(" \t\n\r");
-    std::string result = str.substr(first, (last - first + 1));
-    return toLowerUa(result);
+    size_t last = lower.find_last_not_of(" \t\n\r");
+    std::string trimmed = lower.substr(first, (last - first + 1));
+    
+    // Прибираємо зайві внутрішні пробіли (якщо є кілька підряд)
+    std::string result = "";
+    bool lastWasSpace = false;
+    for (char c : trimmed) {
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            if (!lastWasSpace) {
+                result += ' ';
+                lastWasSpace = true;
+            }
+        } else {
+            result += c;
+            lastWasSpace = false;
+        }
+    }
+    return result;
 }
 
 std::string decodeUnicode(const std::string& input) {
@@ -456,7 +473,7 @@ int main() {
 
                         std::cout << "📩 Отримано: " << msgText << std::endl;
 
-                        // Перевірка команд
+                        // Перевірка команд (тепер регістр, великі/малі літери та пробіли на початку/в кінці не мають значення)
                         if (cleanText.find("старт") == 0 || cleanText.find("/start") == 0) {
                             std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
                                                    "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
@@ -484,16 +501,27 @@ int main() {
                             sendMessageAndGetId(token, chatIdStr, list);
                         }
                         else if (cleanText.find("увести дедлайн") == 0) {
-                            size_t textStart = 14; // довжина слова "увести дедлайн"
-                            while (textStart < cleanText.length() && (cleanText[textStart] == ' ' || cleanText[textStart] == '\t')) {
-                                textStart++;
+                            // Витягуємо оригінальний текст після команди (зберігаючи оригінальний регістр користувача для самого дедлайну)
+                            std::string originalSub = "";
+                            size_t keywordPos = toLowerUa(msgText).find("увести дедлайн");
+                            if (keywordPos != std::string::npos) {
+                                originalSub = msgText.substr(keywordPos + 14);
                             }
-                            if (textStart < cleanText.length()) {
-                                std::string deadlineContent = cleanText.substr(textStart);
-                                saveDeadline(deadlineContent);
-                                sendMessageAndGetId(token, chatIdStr, "✅ Дедлайн успішно збережено!");
+                            
+                            // Обрізаємо пробіли з оригінального тексту дедлайну
+                            size_t start = originalSub.find_first_not_of(" \t\n\r");
+                            if (start != std::string::npos) {
+                                size_t end = originalSub.find_last_not_of(" \t\n\r");
+                                std::string deadlineContent = originalSub.substr(start, (end - start + 1));
+                                
+                                if (!deadlineContent.empty()) {
+                                    saveDeadline(deadlineContent);
+                                    sendMessageAndGetId(token, chatIdStr, "✅ Дедлайн успішно збережено!");
+                                } else {
+                                    sendMessageAndGetId(token, chatIdStr, "⚠️ Будь ласка, вкажіть текст дедлайну після команди.");
+                                }
                             } else {
-                                sendMessageAndGetId(token, chatIdStr, "⚠️ Будь ласка, вкажіть текст дедлайну після команди (наприклад: *увести дедлайн здати лабу до п'ятниці*).");
+                                sendMessageAndGetId(token, chatIdStr, "⚠️ Будь ласка, вкажіть текст дедлайну після команди.");
                             }
                         }
                         else if (cleanText.find("погода") != std::string::npos) {

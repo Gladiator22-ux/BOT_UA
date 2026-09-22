@@ -5,7 +5,6 @@
 #include <thread>
 #include <chrono>
 #include <cstdio>
-#include <array>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -15,14 +14,13 @@ std::string currentCity = "";
 std::string savedChatId = "";
 long long lastWeatherMessageId = 0;
 
-// Більш надійний метод виконання curl через тимчасовий файл (обходить проблеми з popen у деяких середовищах)
+// Надійна функція для виконання curl запитів через тимчасовий файл
 std::string execCurl(const std::string& url) {
     std::string tempFilename = "curl_temp_" + std::to_string(rand()) + ".txt";
     std::string cmd = "curl -s \"" + url + "\" > " + tempFilename;
     
     int sysCode = system(cmd.c_str());
     if (sysCode != 0) {
-        // Якщо curl не знайдено в системі
         remove(tempFilename.c_str());
         return "";
     }
@@ -202,10 +200,6 @@ long long sendMessageAndGetId(const std::string& token, const std::string& chatI
         out.close();
     }
 
-    std::string response = execCurl("https://api.telegram.org/bot" + token +
-                                    "/sendMessage?chat_id=" + chatId + "&text=Otsylka"); // спрощений варіант без файлу для стабільності
-    
-    // Альтернативна відправка через POST запит з файлом даних
     std::string tempResFile = "send_res.txt";
     std::string cmd = "curl -s -X POST \"https://api.telegram.org/bot" + token +
                       "/sendMessage\" -F \"chat_id=" + chatId +
@@ -219,6 +213,7 @@ long long sendMessageAndGetId(const std::string& token, const std::string& chatI
         resFile.close();
     }
     remove(tempResFile.c_str());
+    remove("send_msg.txt");
 
     std::string msgIdStr = extractJsonValue(respJson, "message_id");
     if (!msgIdStr.empty()) {
@@ -260,20 +255,19 @@ int main() {
     loadCityFromFile();
     loadWeatherMsgId();
 
-    // Тест зв'язку при старті
-    std::cout << "Перевірка зв'язку з Telegram API..." << std::endl;
+    std::cout << "🌐 Перевірка зв'язку з Telegram API..." << std::endl;
     std::string testConn = execCurl("https://api.telegram.org/bot" + token + "/getMe");
+    
     if (testConn.find("ok\":true") != std::string::npos) {
-        std::cout << "[УСПІХ] Зв'язок з Telegram встановлено!" << std::endl;
+        std::cout << "✅ [УСПІХ] Зв'язок з Telegram успішно встановлено!" << std::endl;
     } else {
-        std::cout << "[ПОМИЛКА] Немає зв'язку з Telegram! Перевірте інтернет або роботу команди curl у системі." << std::endl;
-        std::cout << "Відповідь сервера: " << testConn << std::endl;
+        std::cout << "⚠️ [ПОПЕРЕДЖЕННЯ] Не вдалося підтвердити зв'язок на старті. Перевірте інтернет або роботу curl." << std::endl;
     }
 
     long long currentOffset = 0; 
     long long lastProcessedUpdateId = -1;
 
-    std::cout << "=== Бот Живчик працює і слухає чат ===" << std::endl;
+    std::cout << "🤖 Бот «Живчик» запущено і готовий приймати повідомлення в чаті!" << std::endl;
 
     while (true) {
         std::string content = execCurl("https://api.telegram.org/bot" + token + "/getUpdates?offset=" + std::to_string(currentOffset) + "&timeout=2");
@@ -299,7 +293,7 @@ int main() {
                         std::string cleanText = normalizeText(msgText); 
                         std::string lowerRaw = toLowerUa(msgText);
 
-                        std::cout << "Отримано повідомлення: " << msgText << std::endl;
+                        std::cout << "📩 Отримано повідомлення: " << msgText << std::endl;
 
                         bool isSetCity = (lowerRaw.rfind("місто", 0) == 0) || 
                                          (lowerRaw.rfind("city", 0) == 0) || 

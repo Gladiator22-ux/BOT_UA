@@ -462,14 +462,14 @@ int main() {
                                 }
                             }
                         } 
+                        else if (cleanText.find("погода завтра") != std::string::npos) {
+                            std::string weatherReport = getTomorrowWeather();
+                            sendMessageAndGetId(token, chatIdStr, weatherReport);
+                        }
                         else if (cleanText.find("дистанційка") != std::string::npos) {
                             std::string distText = "💻 Дистанційне навчання (Zoom)\n\n📊 Предмет: Теорія ймовірностей та математична статистика\n🔗 Посилання на лекцію/практичну:\nПідключитись до конференції Zoom (https://us02web.zoom.us/j/89606571415?pwd=fjpuGtJ8s0JP8YouXnuUx2o3iaQ5IC.1)";
                             sendMessageAndGetId(token, chatIdStr, distText);
                         }
-                        else if (cleanText.find("завтра") != std::string::npos) {
-                            std::string weatherReport = getTomorrowWeather();
-                            sendMessageAndGetId(token, chatIdStr, weatherReport);
-                        } 
                         else if (cleanText.find("погода") != std::string::npos) {
                             std::string weatherReport = getFullDayWeather();
                             sendMessageAndGetId(token, chatIdStr, weatherReport);

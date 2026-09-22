@@ -94,6 +94,7 @@ std::string normalizeText(const std::string& str) {
     return lower.substr(first, (last - first + 1));
 }
 
+
         } else {
             result += c;
             lastWasSpace = false;

@@ -442,7 +442,17 @@ int main() {
                         std::cout << "📩 Отримано: " << msgText << std::endl;
 
                         // Перевірка команд
-                        if (cleanText.find("видаляти о") != std::string::npos) {
+                        if (cleanText.find("старт") == 0 || cleanText.find("/start") == 0) {
+                            std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
+                                                   "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
+                                                   "📅 **погода завтра** — прогноз погоди на весь наступний день;\n"
+                                                   "💻 **дистанційка** — посилання на Zoom для лекції з Теорії ймовірностей та математичної статистики;\n"
+                                                   "🌅 **добрий ранок** — привітатися з ботом;\n"
+                                                   "🗑 **видаляти о HH:MM** — змінити час автоматичного видалення ранкового повідомлення (наприклад: *видаляти о 07:30*);\n"
+                                                   "ℹ️ **старт** — показати цей список команд.";
+                            sendMessageAndGetId(token, chatIdStr, helpText);
+                        }
+                        else if (cleanText.find("видаляти о") != std::string::npos) {
                             int h = -1, m = -1;
                             size_t pos = cleanText.find("о ");
                             if (pos != std::string::npos) {
@@ -462,6 +472,9 @@ int main() {
                                 }
                             }
                         } 
+                        else if (cleanText.find("добрий ранок") != std::string::npos) {
+                            sendMessageAndGetId(token, chatIdStr, "☀️ Доброго ранку! Гарного та продуктивного дня! 😊");
+                        }
                         else if (cleanText.find("погода завтра") != std::string::npos) {
                             std::string weatherReport = getTomorrowWeather();
                             sendMessageAndGetId(token, chatIdStr, weatherReport);

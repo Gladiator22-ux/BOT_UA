@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cmath>
 #include <ctime>
+#include <vector>
+#include <cctype>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -15,6 +17,90 @@
 long long lastWeatherMessageId = 0;
 long long lastWeatherChatId = 0;
 int lastSentDay = -1;
+
+// --- СТРУКТУРА ТА МЕНЕДЖЕР ДЕДЛАЙНІВ ---
+struct Deadline {
+    std::string text;
+};
+
+class DeadlineManager {
+private:
+    std::vector<Deadline> deadlines;
+    const std::string filename = "deadlines.txt";
+
+    void loadFromFile() {
+        deadlines.clear();
+        std::ifstream file(filename);
+        std::string line;
+        while (std::getline(file, line)) {
+            if (!line.empty()) {
+                deadlines.push_back({line});
+            }
+        }
+    }
+
+    void saveToFile() {
+        std::ofstream file(filename);
+        for (const auto& d : deadlines) {
+            file << d.text << "\n";
+        }
+    }
+
+public:
+    DeadlineManager() {
+        loadFromFile();
+    }
+
+    std::string getDeadlinesList() {
+        loadFromFile();
+        if (deadlines.empty()) {
+            return "📋 Список дедлайнів порожній!";
+        }
+
+        std::string result = "📋 **Список дедлайнів:**\n";
+        for (size_t i = 0; i < deadlines.size(); ++i) {
+            result += std::to_string(i + 1) + ". " + deadlines[i].text + "\n";
+        }
+        return result;
+    }
+
+    std::string addDeadline(const std::string& text) {
+        if (text.empty()) {
+            return "❌ Помилка: ти не вказав текст дедлайну.";
+        }
+        deadlines.push_back({text});
+        saveToFile();
+        return "✅ Дедлайн успішно додано під номером " + std::to_string(deadlines.size()) + "!";
+    }
+
+    std::string removeDeadline(int index) {
+        loadFromFile();
+        if (index < 1 || index > static_cast<int>(deadlines.size())) {
+            return "❌ Помилка: такого номера дедлайну не існує.";
+        }
+
+        std::string removedText = deadlines[index - 1].text;
+        deadlines.erase(deadlines.begin() + (index - 1));
+        saveToFile();
+
+        return "🗑 Видалено дедлайн #" + std::to_string(index) + ": " + removedText;
+    }
+};
+
+DeadlineManager deadlineManager;
+
+// Функція для видалення зайвих пробілів на початку та в кінці
+std::string trim(const std::string& str) {
+    auto start = str.begin();
+    while (start != str.end() && std::isspace(static_cast<unsigned char>(*start))) {
+        start++;
+    }
+    auto end = str.end();
+    do {
+        end--;
+    } while (end >= start && std::isspace(static_cast<unsigned char>(*end)));
+    return std::string(start, end + 1);
+}
 
 std::string execCurl(const std::string& url) {
     std::string tempFilename = "curl_temp_" + std::to_string(rand()) + ".txt";
@@ -411,17 +497,15 @@ int main() {
                 try {
                     long long updateId = std::stoll(currentUpdateIdStr);
 
-                    // Обов'язково зсуваємо offset одразу, щоб Telegram не надсилав той самий апдейт повторно
                     currentOffset = updateId + 1;
 
                     if (updateId > lastProcessedUpdateId) {
                         lastProcessedUpdateId = updateId;
                         currentOffset = updateId + 1;
 
-                        // Перевіряємо, чи це саме звичайне повідомлення (ігноруємо edited_message тощо)
                         size_t msgBlockPos = content.find("\"message\":");
                         if (msgBlockPos == std::string::npos) {
-                            continue; // Якщо це не повідомлення, пропускаємо
+                            continue;
                         }
                         
                         std::string msgBlock = content.substr(msgBlockPos, 500);
@@ -433,22 +517,30 @@ int main() {
                         }
 
                         if (rawMsgText.empty()) {
-                            continue; // Якщо немає тексту, пропускаємо
+                            continue;
                         }
 
                         std::string msgText = decodeUnicode(rawMsgText);
+                        
+                        // Повне очищення тексту (trim + переведення в нижній регістр з урахуванням українських букв)
                         std::string cleanText = normalizeText(msgText); 
+                        // Оригінальний текст з обрізаними пробілами по краях (щоб зберегти регістр тексту дедлайну)
+                        std::string trimmedOriginal = trim(msgText);
+                        std::string lowerOriginal = toLowerUa(trimmedOriginal);
 
                         std::cout << "📩 Отримано: " << msgText << std::endl;
 
                         // Перевірка команд
                         if (cleanText.find("старт") == 0 || cleanText.find("/start") == 0) {
                             std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
-                                                   "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
-                                                   "📅 **погода завтра** — прогноз погоди на весь наступний день;\n"
-                                                   "💻 **дистанційка** — посилання на дистанційне підключення до навчання (Zoom);\n"
-                                                   "🌅 **добрий ранок** — привітатися з ботом;\n"
-                                                   "ℹ️ **старт** — показати цей список команд.";
+                                                   "🌤 **погода** — повний погодний прогноз на сьогодні;\n"
+                                                   "📅 **погода завтра** — прогноз погоди на завтра;\n"
+                                                   "📋 **дедлайн** — показати список усіх дедлайнів;\n"
+                                                   "➕ **унести дедлайн [текст]** — додати новий дедлайн;\n"
+                                                   "🗑 **очистити дедлайн [номер]** — видалити дедлайн за номером;\n"
+                                                   "💻 **дистанційка** — посилання на Zoom;\n"
+                                                   "🌅 **добрий ранок** — привітатися;\n"
+                                                   "ℹ️ **старт** — список команд.";
                             sendMessageAndGetId(token, chatIdStr, helpText);
                         }
                         else if (cleanText.find("добрий ранок") != std::string::npos) {
@@ -459,12 +551,34 @@ int main() {
                             sendMessageAndGetId(token, chatIdStr, weatherReport);
                         }
                         else if (cleanText.find("дистанційка") != std::string::npos) {
-                            std::string distText = "💻 Дистанційне навчання (Zoom)\n\n🔗 Посилання на дистанційне підключення до навчання:\nhttps://us02web.zoom.us/j/89606571415?pwd=fjpuGtJ8s0JP8YouXnuUx2o3iaQ5IC.1";
+                            std::string distText = "💻 Дистанційне навчання (Zoom)\n\n🔗 Посилання на підключення:\nhttps://us02web.zoom.us/j/89606571415?pwd=fjpuGtJ8s0JP8YouXnuUx2o3iaQ5IC.1";
                             sendMessageAndGetId(token, chatIdStr, distText);
                         }
                         else if (cleanText.find("погода") != std::string::npos) {
                             std::string weatherReport = getFullDayWeather();
                             sendMessageAndGetId(token, chatIdStr, weatherReport);
+                        }
+                        // --- НОВІ КОМАНДИ ДЕДЛАЙНІВ ---
+                        else if (lowerOriginal == "дедлайн") {
+                            std::string res = deadlineManager.getDeadlinesList();
+                            sendMessageAndGetId(token, chatIdStr, res);
+                        }
+                        else if (lowerOriginal.rfind("унести дедлайн", 0) == 0) {
+                            std::string textToAdd = trimmedOriginal.substr(14);
+                            textToAdd = trim(textToAdd);
+                            std::string res = deadlineManager.addDeadline(textToAdd);
+                            sendMessageAndGetId(token, chatIdStr, res);
+                        }
+                        else if (lowerOriginal.rfind("очистити дедлайн", 0) == 0) {
+                            std::string numStr = trimmedOriginal.substr(16);
+                            numStr = trim(numStr);
+                            try {
+                                int index = std::stoi(numStr);
+                                std::string res = deadlineManager.removeDeadline(index);
+                                sendMessageAndGetId(token, chatIdStr, res);
+                            } catch (...) {
+                                sendMessageAndGetId(token, chatIdStr, "❌ Помилка! Введи коректний номер дедлайну числом (наприклад: *очистити дедлайн 1*).");
+                            }
                         }
                     }
                 } catch (...) {}

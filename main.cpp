@@ -132,8 +132,14 @@ std::string toLowerUa(std::string str) {
         unsigned char b1 = str[i];
         unsigned char b2 = str[i + 1];
 
+        // Виправлене переведення великих українських/російських літер у нижній регістр (UTF-8)
         if (b1 == 0xD0 && b2 >= 0x90 && b2 <= 0xAF) {
-            str[i + 1] = b2 + 0x20;
+            if (b2 <= 0x9F) {
+                str[i + 1] = b2 + 0x20;
+            } else {
+                str[i] = 0xD1;          // Перехід у діапазон 0xD1 для другої половини алфавіту (зокрема У, Ф, Х...)
+                str[i + 1] = b2 - 0x20; 
+            }
         }
         else if (b1 == 0xD0 && b2 == 0x84) { str[i] = 0xD1; str[i + 1] = 0x94; } 
         else if (b1 == 0xD0 && b2 == 0x86) { str[i] = 0xD1; str[i + 1] = 0x96; } 

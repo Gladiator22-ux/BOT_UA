@@ -530,7 +530,7 @@ int main() {
 
                         std::cout << "📩 Отримано: " << msgText << std::endl;
 
-                        // Перевірка команд
+                      // Перевірка команд
                         if (cleanText.find("старт") == 0 || cleanText.find("/start") == 0) {
                             std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
                                                    "🌤 **погода** — повний погодний прогноз на сьогодні;\n"
@@ -558,19 +558,28 @@ int main() {
                             std::string weatherReport = getFullDayWeather();
                             sendMessageAndGetId(token, chatIdStr, weatherReport);
                         }
-                        // --- НОВІ КОМАНДИ ДЕДЛАЙНІВ ---
-                        else if (lowerOriginal == "дедлайн") {
+                        // --- ВИПРАВЛЕНІ КОМАНДИ ДЕДЛАЙНІВ ---
+                        else if (cleanText == "дедлайн") {
                             std::string res = deadlineManager.getDeadlinesList();
                             sendMessageAndGetId(token, chatIdStr, res);
                         }
-                        else if (lowerOriginal.rfind("унести дедлайн", 0) == 0) {
-                            std::string textToAdd = trimmedOriginal.substr(14);
+                        else if (cleanText.rfind("унести дедлайн", 0) == 0) {
+                            // Шукаємо де починається текст після фрази "унести дедлайн"
+                            std::string prefix = "унести дедлайн";
+                            std::string textToAdd = "";
+                            if (msgText.length() > prefix.length()) {
+                                textToAdd = msgText.substr(prefix.length());
+                            }
                             textToAdd = trim(textToAdd);
                             std::string res = deadlineManager.addDeadline(textToAdd);
                             sendMessageAndGetId(token, chatIdStr, res);
                         }
-                        else if (lowerOriginal.rfind("очистити дедлайн", 0) == 0) {
-                            std::string numStr = trimmedOriginal.substr(16);
+                        else if (cleanText.rfind("очистити дедлайн", 0) == 0) {
+                            std::string prefix = "очистити дедлайн";
+                            std::string numStr = "";
+                            if (msgText.length() > prefix.length()) {
+                                numStr = msgText.substr(prefix.length());
+                            }
                             numStr = trim(numStr);
                             try {
                                 int index = std::stoi(numStr);

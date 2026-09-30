@@ -428,7 +428,7 @@ int main() {
 
     // --- Налаштування ---
     std::string token;
-    const char* envToken = getenv("TG_BOT_TOKEN");
+    const char* envToken = getenv("8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw");
     if (envToken) token = trim(envToken);
     if (token.empty()) token = readTextFile("token.txt");
     if (token.empty()) {

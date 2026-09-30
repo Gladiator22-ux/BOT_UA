@@ -161,6 +161,93 @@ static std::string normalizeText(const std::string& s) {
     return toLowerUa(trim(s));
 }
 
+
+// ======================= Розбір команд (гнучкий) =======================
+struct ParsedMsg {
+    std::vector<std::string> orig;  // слова як написав користувач
+    std::vector<std::string> low;   // ті самі слова: нижній регістр, без розділових знаків по краях
+    std::string clean;              // low через пробіл
+};
+
+static std::string stripPunct(const std::string& w) {
+    size_t a = 0, b = w.size();
+    while (a < b && (unsigned char)w[a] < 0x80 && std::ispunct((unsigned char)w[a])) ++a;
+    while (b > a && (unsigned char)w[b - 1] < 0x80 && std::ispunct((unsigned char)w[b - 1])) --b;
+    return w.substr(a, b - a);
+}
+
+static ParsedMsg parseMsg(const std::string& text) {
+    ParsedMsg p;
+    std::string cur;
+    std::vector<std::string> words;
+    for (size_t i = 0; i <= text.size(); ++i) {
+        if (i == text.size() || std::isspace((unsigned char)text[i])) {
+            if (!cur.empty()) { words.push_back(cur); cur.clear(); }
+        } else cur += text[i];
+    }
+    for (size_t i = 0; i < words.size(); ++i) {
+        std::string w = words[i];
+        if (i == 0) {                       // "/start@MyBot" -> "start"
+            if (!w.empty() && w[0] == '/') w = w.substr(1);
+            size_t at = w.find('@');
+            if (at != std::string::npos) w = w.substr(0, at);
+        }
+        std::string l = toLowerUa(stripPunct(w));
+        if (l.empty()) continue;
+        p.orig.push_back(stripPunct(w));
+        p.low.push_back(l);
+        if (!p.clean.empty()) p.clean += ' ';
+        p.clean += l;
+    }
+    return p;
+}
+
+static bool hasWord(const ParsedMsg& p, const std::string& w) {
+    for (size_t i = 0; i < p.low.size(); ++i) if (p.low[i] == w) return true;
+    return false;
+}
+
+// ======================= Дедлайни (окремий список для кожного чату) =======================
+static std::string deadlinesPath(const std::string& dataDir, long long chatId) {
+    std::string name = "deadlines_" + std::to_string(chatId) + ".txt";
+    return dataDir.empty() ? name : dataDir + "/" + name;
+}
+
+static std::vector<std::string> loadDeadlines(const std::string& path) {
+    std::vector<std::string> v;
+    std::ifstream f(path);
+    std::string line;
+    while (std::getline(f, line)) {
+        line = trim(line);
+        if (!line.empty()) v.push_back(line);
+    }
+    return v;
+}
+
+static void saveDeadlines(const std::string& path, const std::vector<std::string>& v) {
+    std::ofstream f(path, std::ios::trunc);
+    for (size_t i = 0; i < v.size(); ++i) f << v[i] << "\n";
+}
+
+static std::string formatDeadlines(const std::vector<std::string>& v) {
+    if (v.empty()) return "📭 Дедлайнів поки немає.\nЩоб додати: увести дедлайн <текст>";
+    std::string s = "📌 Список дедлайнів:\n\n";
+    for (size_t i = 0; i < v.size(); ++i) s += std::to_string(i + 1) + ". " + v[i] + "\n";
+    return s;
+}
+
+// Посилання в ZOOM_LINK можна вказати через пробіл, кому чи «;»
+static std::vector<std::string> splitLinks(const std::string& s) {
+    std::vector<std::string> v;
+    std::string cur;
+    for (size_t i = 0; i <= s.size(); ++i) {
+        if (i == s.size() || std::isspace((unsigned char)s[i]) || s[i] == ';' || s[i] == ',') {
+            if (!cur.empty()) { v.push_back(cur); cur.clear(); }
+        } else cur += s[i];
+    }
+    return v;
+}
+
 // ======================= Мінімальний JSON-розбір =======================
 static unsigned hex4(const std::string& j, size_t pos) {
     if (pos + 4 > j.size()) return 0xFFFD;
@@ -428,7 +515,7 @@ int main() {
 
     // --- Налаштування ---
     std::string token;
-    const char* envToken = getenv("8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw");
+    const char* envToken = getenv("TG_BOT_TOKEN");
     if (envToken) token = trim(envToken);
     if (token.empty()) token = readTextFile("token.txt");
     if (token.empty()) {
@@ -483,9 +570,16 @@ int main() {
         // --- Щоденна розсилка ---
         time_t now = time(nullptr);
         tm ltm = *localtime(&now);
-        if (ltm.tm_hour == DAILY_HOUR && lastSentDay != ltm.tm_mday && activeChatForCron != 0) {
-            lastSentDay = ltm.tm_mday;
-            sendMessage(token, activeChatForCron, buildWeather(0));
+        if (ltm.tm_hour == DAILY_HOUR && lastSentDay != ltm.tm_mday) {
+            if (!allowedChats.empty()) {
+                lastSentDay = ltm.tm_mday;
+                std::string w = buildWeather(0);
+                for (std::set<long long>::iterator it = allowedChats.begin(); it != allowedChats.end(); ++it)
+                    sendMessage(token, *it, w);
+            } else if (activeChatForCron != 0) {
+                lastSentDay = ltm.tm_mday;
+                sendMessage(token, activeChatForCron, buildWeather(0));
+            }
         }
 
         // --- Long polling: curl чекає до 20 с, отже додатковий sleep не потрібен ---
@@ -544,32 +638,73 @@ int main() {
             }
 
             std::cout << "📩 Отримано: " << msgText << std::endl;
-            std::string cleanText = normalizeText(msgText);
+            ParsedMsg pm = parseMsg(msgText);
+            if (pm.low.empty()) continue;
+            const std::string& w0 = pm.low[0];
+            const std::string& cleanText = pm.clean;
+            const std::string dlPath = deadlinesPath(dataDir, chatId);
 
-            if (startsWith(cleanText, "старт") || startsWith(cleanText, "/start")) {
+            const bool isAddVerb = (w0 == "увести" || w0 == "ввести" || w0 == "уввести" || w0 == "додати" ||
+                                    w0 == "додай" || w0 == "запиши" || w0 == "записати" || w0 == "внести");
+            const bool isDelVerb = (w0 == "видалити" || w0 == "видали" || w0 == "видалить" || w0 == "стерти");
+            const bool secondIsDeadline = pm.low.size() > 1 && startsWith(pm.low[1], "дедл");
+
+            if (isAddVerb && secondIsDeadline) {
+                // "Увести дедлайн Здати лабу до 05.10"
+                std::string body;
+                for (size_t i = 2; i < pm.orig.size(); ++i) { if (!body.empty()) body += ' '; body += pm.orig[i]; }
+                if (body.empty()) {
+                    sendMessage(token, chatId, "✍️ Напиши так: увести дедлайн <текст>\nНаприклад: увести дедлайн Здати лабу до 05.10");
+                } else {
+                    std::vector<std::string> v = loadDeadlines(dlPath);
+                    v.push_back(body);
+                    saveDeadlines(dlPath, v);
+                    sendMessage(token, chatId, "✅ Дедлайн записано під номером " + std::to_string(v.size()) + ":\n" + body);
+                }
+            }
+            else if (isDelVerb && secondIsDeadline) {
+                // "видалити дедлайн 2"
+                std::vector<std::string> v = loadDeadlines(dlPath);
+                long n = (pm.low.size() > 2) ? std::strtol(pm.low[2].c_str(), nullptr, 10) : 0;
+                if (n >= 1 && (size_t)n <= v.size()) {
+                    std::string gone = v[n - 1];
+                    v.erase(v.begin() + (n - 1));
+                    saveDeadlines(dlPath, v);
+                    sendMessage(token, chatId, "🗑 Видалено: " + gone + "\n\n" + formatDeadlines(v));
+                } else {
+                    sendMessage(token, chatId, "⚠️ Вкажи номер зі списку: видалити дедлайн 2");
+                }
+            }
+            else if (w0 == "старт" || w0 == "start" || w0 == "help" || w0 == "команди" || w0 == "допомога") {
                 sendMessage(token, chatId,
                     "🤖 Доступні команди бота «Живчик»:\n\n"
-                    "🌤 погода — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
-                    "📅 погода завтра — прогноз погоди на весь наступний день;\n"
-                    "💻 дистанційка — посилання на дистанційне підключення до навчання (Zoom);\n"
+                    "🌤 погода — прогноз на сьогодні (Івано-Франківськ);\n"
+                    "📅 погода завтра — прогноз на завтра;\n"
+                    "💻 дистанційка — список посилань на дистанційне навчання;\n"
+                    "📝 увести дедлайн <текст> — записати дедлайн;\n"
+                    "📌 дедлайн — показати список дедлайнів (1, 2, 3…);\n"
+                    "🗑 видалити дедлайн <номер> — прибрати дедлайн зі списку;\n"
                     "🌅 добрий ранок — привітатися з ботом;\n"
                     "ℹ️ старт — показати цей список команд.");
             }
-            else if (contains(cleanText, "добрий ранок")) {
+            else if (contains(cleanText, "дедл")) {
+                sendMessage(token, chatId, formatDeadlines(loadDeadlines(dlPath)));
+            }
+            else if ((contains(cleanText, "добр") && contains(cleanText, "ран")) ) {
                 sendMessage(token, chatId, "☀️ Доброго ранку! Гарного та продуктивного дня! 😊");
             }
-            else if (contains(cleanText, "погода завтра")) {
-                sendMessage(token, chatId, buildWeather(1));
+            else if (contains(cleanText, "дистанц") || hasWord(pm, "зум") || hasWord(pm, "zoom")) {
+                std::vector<std::string> links = splitLinks(zoomLink);
+                if (links.empty()) {
+                    sendMessage(token, chatId, "⚠️ Посилання на дистанційне навчання ще не налаштоване.");
+                } else {
+                    std::string s = "💻 Дистанційне навчання — список посилань:\n\n";
+                    for (size_t i = 0; i < links.size(); ++i) s += std::to_string(i + 1) + ". " + links[i] + "\n";
+                    sendMessage(token, chatId, s);
+                }
             }
-            else if (contains(cleanText, "дистанційка")) {
-                if (zoomLink.empty())
-                    sendMessage(token, chatId, "⚠️ Посилання на Zoom ще не налаштоване.");
-                else
-                    sendMessage(token, chatId,
-                        "💻 Дистанційне навчання (Zoom)\n\n🔗 Посилання на дистанційне підключення до навчання:\n" + zoomLink);
-            }
-            else if (contains(cleanText, "погода")) {
-                sendMessage(token, chatId, buildWeather(0));
+            else if (contains(cleanText, "погод") || contains(cleanText, "прогноз")) {
+                sendMessage(token, chatId, buildWeather(contains(cleanText, "завтра") ? 1 : 0));
             }
         }
     }

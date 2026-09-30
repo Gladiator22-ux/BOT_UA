@@ -2,6 +2,9 @@
 // Збірка: C++11 і вище (Code::Blocks: Settings -> Compiler -> "Have g++ follow C++11 ISO standard").
 // Потрібен curl у PATH (у Windows 10/11 він вбудований).
 //
+// У хмарі (Docker / Northflank) налаштування беруться зі змінних середовища:
+//   TG_BOT_TOKEN, ZOOM_LINK, ALLOWED_CHATS (через кому), DATA_DIR (папка тому), TZ
+//
 // Налаштування (файли поруч з exe, УСІ в кодуванні UTF-8):
 //   token.txt           — токен бота (або змінна середовища TG_BOT_TOKEN)
 //   zoom.txt            — посилання на Zoom (необов'язково)
@@ -56,6 +59,11 @@ static std::string readTextFile(const std::string& path) {
 static void writeTextFile(const std::string& path, const std::string& text) {
     std::ofstream f(path.c_str(), std::ios::binary);
     if (f.is_open()) f << text;
+}
+
+static std::string getEnv(const char* name) {
+    const char* v = getenv(name);
+    return v ? trim(v) : "";
 }
 
 static std::string tmpName(const std::string& prefix) {
@@ -428,7 +436,8 @@ int main() {
         return 1;
     }
 
-    std::string zoomLink = readTextFile("zoom.txt");
+    std::string zoomLink = getEnv("ZOOM_LINK");
+    if (zoomLink.empty()) zoomLink = readTextFile("zoom.txt");
 
     std::set<long long> allowedChats;
     {
@@ -440,9 +449,28 @@ int main() {
         }
     }
 
+    {
+        // ALLOWED_CHATS="123456,-100987654"
+        std::string env = getEnv("ALLOWED_CHATS");
+        std::string num;
+        for (size_t i = 0; i <= env.size(); ++i) {
+            if (i == env.size() || env[i] == ',') {
+                num = trim(num);
+                if (!num.empty()) allowedChats.insert(std::strtoll(num.c_str(), nullptr, 10));
+                num.clear();
+            } else {
+                num += env[i];
+            }
+        }
+    }
+
+    // DATA_DIR — папка постійного тому (на Northflank, напр. /data), щоб chat_id не губився після рестарту
+    std::string dataDir = getEnv("DATA_DIR");
+    std::string activeChatFile = dataDir.empty() ? "active_chat.txt" : dataDir + "/active_chat.txt";
+
     long long activeChatForCron = 0;
     {
-        std::string s = readTextFile("active_chat.txt");
+        std::string s = readTextFile(activeChatFile);
         if (!s.empty()) activeChatForCron = std::strtoll(s.c_str(), nullptr, 10);
     }
 
@@ -512,7 +540,7 @@ int main() {
 
             if (chatId != activeChatForCron) {
                 activeChatForCron = chatId;
-                writeTextFile("active_chat.txt", std::to_string(chatId));
+                writeTextFile(activeChatFile, std::to_string(chatId));
             }
 
             std::cout << "📩 Отримано: " << msgText << std::endl;

@@ -561,6 +561,36 @@ int main() {
         if (!s.empty()) activeChatForCron = std::strtoll(s.c_str(), nullptr, 10);
     }
 
+    // --- Діагностика при старті (токен у лог НЕ виводиться) ---
+    std::cout << "🔧 TG_BOT_TOKEN: " << (getenv("TG_BOT_TOKEN") ? "заданий" : "НЕ заданий (беру token.txt)")
+              << ", довжина токена: " << token.size() << std::endl;
+    std::cout << "🔧 ZOOM_LINK: " << (zoomLink.empty() ? "порожній" : "заданий") << std::endl;
+    std::cout << "🔧 Дозволені чати (" << allowedChats.size() << "):";
+    for (std::set<long long>::iterator it = allowedChats.begin(); it != allowedChats.end(); ++it)
+        std::cout << " " << *it;
+    std::cout << std::endl;
+    std::cout << "🔧 DATA_DIR: " << (dataDir.empty() ? "не заданий" : dataDir) << std::endl;
+    {
+        time_t nowT = time(nullptr);
+        char tb[32];
+        strftime(tb, sizeof(tb), "%Y-%m-%d %H:%M:%S", localtime(&nowT));
+        std::cout << "🔧 Час на сервері (TZ): " << tb << std::endl;
+    }
+
+    // Знімаємо webhook (він блокує getUpdates) і перевіряємо токен
+    {
+        std::string r = execCurl("https://api.telegram.org/bot" + token + "/deleteWebhook", 15);
+        std::cout << "🔧 deleteWebhook: " << (contains(r, "\"ok\":true") ? "ok" : "ПОМИЛКА " + r) << std::endl;
+        std::string me = execCurl("https://api.telegram.org/bot" + token + "/getMe", 15);
+        if (contains(me, "\"ok\":true")) {
+            size_t u = me.find("\"username\":\"");
+            std::string name = (u != std::string::npos) ? readJsonString(me, u + 11) : "?";
+            std::cout << "🔧 getMe: ok, бот @" << name << std::endl;
+        } else {
+            std::cerr << "❌ getMe: ТОКЕН НЕ ПРАЦЮЄ. Відповідь Telegram: " << (me.empty() ? "порожньо (немає інтернету або curl?)" : me) << std::endl;
+        }
+    }
+
     std::cout << "🤖 Бот «Живчик» (Івано-Франківськ - повний день) запущено!" << std::endl;
 
     long long offset = 0;
@@ -612,6 +642,7 @@ int main() {
             long long updateId = std::strtoll(chunk.c_str() + idPos, nullptr, 10);
             if (updateId + 1 > offset) offset = updateId + 1; // підтверджуємо апдейт
 
+            std::cout << "📥 Апдейт " << updateId << std::endl;
             // Тільки звичайні повідомлення (edited_message тощо ігноруємо)
             size_t msgPos = chunk.find("\"message\":{");
             if (msgPos == std::string::npos) continue;

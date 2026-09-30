@@ -1,956 +1,550 @@
+// Бот «Живчик» — Івано-Франківськ, погода на сьогодні/завтра, дистанційка.
+// Збірка: C++11 і вище (Code::Blocks: Settings -> Compiler -> "Have g++ follow C++11 ISO standard").
+// Потрібен curl у PATH (у Windows 10/11 він вбудований).
+//
+// Налаштування (файли поруч з exe, УСІ в кодуванні UTF-8):
+//   token.txt           — токен бота (або змінна середовища TG_BOT_TOKEN)
+//   zoom.txt            — посилання на Zoom (необов'язково)
+//   allowed_chats.txt   — дозволені chat_id, по одному в рядок (необов'язково;
+//                         якщо файлу немає — бот відповідає всім)
+//   active_chat.txt     — створюється ботом сам: чат для щоденної розсилки о 07:00
+
 #include <iostream>
-
-#include <string>
-
 #include <fstream>
-
+#include <string>
+#include <vector>
+#include <set>
 #include <algorithm>
-
 #include <thread>
-
 #include <chrono>
-
 #include <cstdio>
-
+#include <cstdlib>
 #include <cmath>
-
 #include <ctime>
-
-
+#include <cctype>
+#include <iterator>
 
 #ifdef _WIN32
-
 #include <windows.h>
-
 #endif
 
+// ======================= Налаштування місця =======================
+static const double      LAT        = 48.9226;
+static const double      LON        = 24.7111;
+static const std::string PLACE_NAME = "Івано-Франківськ (Івано-Франківський район)";
+static const std::string SOURCE_URL = "https://sinoptik.ua/pohoda/ivano-frankivsk";
+static const int         DAILY_HOUR = 7;   // година щоденної розсилки
 
-
-long long lastWeatherMessageId = 0;
-
-long long lastWeatherChatId = 0;
-
-int lastSentDay = -1;
-
-
-
-std::string execCurl(const std::string& url) {
-
-    std::string tempFilename = "curl_temp_" + std::to_string(rand()) + ".txt";
-
-    std::string cmd = "curl -s \"" + url + "\" > " + tempFilename;
-
-    
-
-    int sysCode = system(cmd.c_str());
-
-    if (sysCode != 0) {
-
-        remove(tempFilename.c_str());
-
-        return "";
-
-    }
-
-
-
-    std::ifstream file(tempFilename, std::ios::binary);
-
-    std::string result = "";
-
-    if (file.is_open()) {
-
-        result.assign((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-
-        file.close();
-
-    }
-
-    
-
-    remove(tempFilename.c_str());
-
-    return result;
-
+// ======================= Допоміжні функції =======================
+static std::string trim(const std::string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return "";
+    size_t b = s.find_last_not_of(" \t\r\n");
+    return s.substr(a, b - a + 1);
 }
 
-
-
-std::string toLowerUa(std::string str) {
-
-    std::transform(str.begin(), str.end(), str.begin(), [](unsigned char c) {
-
-        return std::tolower(c);
-
-    });
-
-
-
-    for (size_t i = 0; i < str.length() - 1; ++i) {
-
-        unsigned char b1 = str[i];
-
-        unsigned char b2 = str[i + 1];
-
-
-
-        if (b1 == 0xD0 && b2 >= 0x90 && b2 <= 0xAF) {
-
-            str[i + 1] = b2 + 0x20;
-
-        }
-
-        else if (b1 == 0xD0 && b2 == 0x84) { str[i] = 0xD1; str[i + 1] = 0x94; } 
-
-        else if (b1 == 0xD0 && b2 == 0x86) { str[i] = 0xD1; str[i + 1] = 0x96; } 
-
-        else if (b1 == 0xD0 && b2 == 0x87) { str[i] = 0xD1; str[i + 1] = 0x97; } 
-
-        else if (b1 == 0xD0 && b2 == 0x83) { str[i] = 0xD1; str[i + 1] = 0x93; } 
-
-        else if (b1 == 0xD0 && b2 >= 0x80 && b2 <= 0x8F) {
-
-            str[i + 1] = b2 + 0x10; 
-
-        }
-
-    }
-
-    return str;
-
+static std::string readTextFile(const std::string& path) {
+    std::ifstream f(path.c_str(), std::ios::binary);
+    if (!f.is_open()) return "";
+    std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    // прибираємо BOM, який любить додавати Блокнот
+    if (s.size() >= 3 && (unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF)
+        s.erase(0, 3);
+    return trim(s);
 }
 
-
-
-std::string normalizeText(const std::string& str) {
-
-    size_t first = str.find_first_not_of(" \t\n\r");
-
-    if (first == std::string::npos) return "";
-
-    size_t last = str.find_last_not_of(" \t\n\r");
-
-    std::string result = str.substr(first, (last - first + 1));
-
-    return toLowerUa(result);
-
+static void writeTextFile(const std::string& path, const std::string& text) {
+    std::ofstream f(path.c_str(), std::ios::binary);
+    if (f.is_open()) f << text;
 }
 
-
-
-std::string decodeUnicode(const std::string& input) {
-
-    std::string result;
-
-    size_t len = input.length();
-
-
-
-    for (size_t i = 0; i < len; ++i) {
-
-        if (input[i] == '\\' && i + 1 < len) {
-
-            if (input[i + 1] == 'u' && i + 5 < len) {
-
-                unsigned int high = (unsigned int)std::stoul(input.substr(i + 2, 4), nullptr, 16);
-
-                if (high <= 0x7F) {
-
-                    result += (char)high;
-
-                } else if (high <= 0x7FF) {
-
-                    result += (char)(0xC0 | (high >> 6));
-
-                    result += (char)(0x80 | (high & 0x3F));
-
-                } else {
-
-                    result += (char)(0xE0 | (high >> 12));
-
-                    result += (char)(0x80 | ((high >> 6) & 0x3F));
-
-                    result += (char)(0x80 | (high & 0x3F));
-
-                }
-
-                i += 5;
-
-            } else if (input[i + 1] == 'n') {
-
-                result += '\n';
-
-                i += 1;
-
-            } else {
-
-                result += input[i];
-
-            }
-
-        } else {
-
-            result += input[i];
-
-        }
-
-    }
-
-    return result;
-
+static std::string tmpName(const std::string& prefix) {
+    static int counter = 0;
+    return prefix + std::to_string((long long)time(nullptr)) + "_" + std::to_string(++counter) + ".tmp";
 }
 
-
-
-std::string extractJsonValue(const std::string& json, const std::string& key) {
-
-    size_t keyPos = json.find("\"" + key + "\":");
-
-    if (keyPos == std::string::npos) return "";
-
-
-
-    size_t startPos = keyPos + key.length() + 3;
-
-    while (startPos < json.length() && (json[startPos] == ' ' || json[startPos] == '"')) {
-
-        startPos++;
-
-    }
-
-
-
-    size_t endPos = startPos;
-
-    bool escaped = false;
-
-    while (endPos < json.length()) {
-
-        if (json[endPos] == '\\' && !escaped) {
-
-            escaped = true;
-
-        } else {
-
-            if ((json[endPos] == '"' || json[endPos] == ',' || json[endPos] == '}') && !escaped) {
-
-                break;
-
-            }
-
-            escaped = false;
-
-        }
-
-        endPos++;
-
-    }
-
-
-
-    if (endPos == std::string::npos) return "";
-
-    return json.substr(startPos, endPos - startPos);
-
+static std::string fmt(double v, int decimals) {
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%.*f", decimals, v);
+    return buf;
 }
 
-
-
-std::string extractChatId(const std::string& json) {
-
-    size_t chatPos = json.find("\"chat\":");
-
-    if (chatPos != std::string::npos) {
-
-        std::string chatBlock = json.substr(chatPos, 200);
-
-        return extractJsonValue(chatBlock, "id");
-
-    }
-
-    return "";
-
+static bool startsWith(const std::string& s, const std::string& prefix) {
+    return s.compare(0, prefix.size(), prefix) == 0;
 }
 
-
-
-std::string extractMessageId(const std::string& json) {
-
-    size_t msgPos = json.find("\"message_id\":");
-
-    if (msgPos != std::string::npos) {
-
-        size_t startPos = msgPos + 13;
-
-        size_t endPos = startPos;
-
-        while (endPos < json.length() && json[endPos] >= '0' && json[endPos] <= '9') {
-
-            endPos++;
-
-        }
-
-        return json.substr(startPos, endPos - startPos);
-
-    }
-
-    return "";
-
+static bool contains(const std::string& s, const std::string& part) {
+    return s.find(part) != std::string::npos;
 }
 
+// ======================= curl =======================
+static std::string execCurl(const std::string& url, int maxTimeSec = 30) {
+    std::string tmp = tmpName("curl_");
+    std::string cmd = "curl -s --max-time " + std::to_string(maxTimeSec) + " \"" + url + "\" > " + tmp;
+    int code = system(cmd.c_str());
+    std::string res = (code == 0) ? readTextFile(tmp) : "";
+    remove(tmp.c_str());
+    return res;
+}
 
+static bool sendMessage(const std::string& token, long long chatId, const std::string& text) {
+    std::string msgFile = tmpName("msg_");
+    std::string resFile = tmpName("res_");
+    writeTextFile(msgFile, text);
 
-long long sendMessageAndGetId(const std::string& token, const std::string& chatId, const std::string& text) {
-
-    if (chatId.empty()) return 0;
-
-    std::ofstream out("send_msg.txt", std::ios::binary);
-
-    if (out.is_open()) {
-
-        out << text;
-
-        out.close();
-
-    }
-
-    std::string tempResFile = "send_res.txt";
-
-    std::string cmd = "curl -s -X POST \"https://api.telegram.org/bot" + token +
-
-                      "/sendMessage\" -F \"chat_id=" + chatId +
-
-                      "\" -F \"text=<send_msg.txt\" > " + tempResFile;
-
+    std::string cmd = "curl -s --max-time 20 -X POST \"https://api.telegram.org/bot" + token +
+                      "/sendMessage\" -F \"chat_id=" + std::to_string(chatId) +
+                      "\" -F \"text=<" + msgFile + "\" > " + resFile;
     system(cmd.c_str());
 
+    std::string res = readTextFile(resFile);
+    remove(msgFile.c_str());
+    remove(resFile.c_str());
 
-
-    std::ifstream resFile(tempResFile, std::ios::binary);
-
-    std::string resContent = "";
-
-    if (resFile.is_open()) {
-
-        resContent.assign((std::istreambuf_iterator<char>(resFile)), std::istreambuf_iterator<char>());
-
-        resFile.close();
-
-    }
-
-
-
-    long long msgId = 0;
-
-    std::string idStr = extractMessageId(resContent);
-
-    if (!idStr.empty()) {
-
-        try { msgId = std::stoll(idStr); } catch(...) {}
-
-    }
-
-
-
-    remove(tempResFile.c_str());
-
-    remove("send_msg.txt");
-
-    return msgId;
-
+    bool ok = contains(res, "\"ok\":true");
+    if (!ok) std::cerr << "⚠️ Не вдалося надіслати повідомлення: " << res << std::endl;
+    return ok;
 }
 
-
-
-void getWeatherIconAndDesc(int code, std::string& icon, std::string& desc) {
-
-    if (code == 0) { icon = "☀️"; desc = "Ясно"; }
-
-    else if (code == 1 || code == 2) { icon = "⛅️"; desc = "Переважно хмарно"; }
-
-    else if (code == 3) { icon = "☁️"; desc = "Похмуро"; }
-
-    else if (code == 51 || code == 53 || code == 55) { icon = "🌧"; desc = "Мжичка"; }
-
-    else if (code == 61 || code == 63) { icon = "☁️☔️"; desc = "Похмуро, дощ"; }
-
-    else if (code == 65) { icon = "🌧☔️"; desc = "Сильний дощ"; }
-
-    else if (code == 95 || code == 96) { icon = "⛈"; desc = "Гроза"; }
-
-    else { icon = "☁️"; desc = "Хмарно"; }
-
+// ======================= UTF-8 / нижній регістр =======================
+static void appendUtf8(std::string& out, unsigned cp) {
+    if (cp <= 0x7F) {
+        out += (char)cp;
+    } else if (cp <= 0x7FF) {
+        out += (char)(0xC0 | (cp >> 6));
+        out += (char)(0x80 | (cp & 0x3F));
+    } else if (cp <= 0xFFFF) {
+        out += (char)(0xE0 | (cp >> 12));
+        out += (char)(0x80 | ((cp >> 6) & 0x3F));
+        out += (char)(0x80 | (cp & 0x3F));
+    } else {
+        out += (char)(0xF0 | (cp >> 18));
+        out += (char)(0x80 | ((cp >> 12) & 0x3F));
+        out += (char)(0x80 | ((cp >> 6) & 0x3F));
+        out += (char)(0x80 | (cp & 0x3F));
+    }
 }
 
-
-
-std::string getWindDirection(double degree) {
-
-    if (degree >= 337.5 || degree < 22.5) return "Пн";
-
-    if (degree >= 22.5 && degree < 67.5) return "Пн-Сх";
-
-    if (degree >= 67.5 && degree < 112.5) return "Сх";
-
-    if (degree >= 112.5 && degree < 157.5) return "Пд-Сх";
-
-    if (degree >= 157.5 && degree < 202.5) return "Пд";
-
-    if (degree >= 202.5 && degree < 247.5) return "Пд-Зх";
-
-    if (degree >= 247.5 && degree < 292.5) return "Зх";
-
-    if (degree >= 292.5 && degree < 337.5) return "Пн-Зх";
-
-    return "Зх";
-
-}
-
-
-
-std::string getArrayElement(const std::string& json, const std::string& arrayKey, int index) {
-
-    size_t pos = json.find("\"" + arrayKey + "\":[");
-
-    if (pos == std::string::npos) return "";
-
-    pos = json.find('[', pos);
-
-    if (pos == std::string::npos) return "";
-
-
-
-    int currentIndex = 0;
-
-    size_t start = pos + 1;
-
-    while (start < json.length() && currentIndex < index) {
-
-        if (json[start] == ',') currentIndex++;
-
-        start++;
-
-    }
-
-    while (start < json.length() && (json[start] == ' ' || json[start] == '"')) start++;
-
-    
-
-    size_t end = start;
-
-    while (end < json.length() && json[end] != ',' && json[end] != ']' && json[end] != '"') {
-
-        end++;
-
-    }
-
-    return json.substr(start, end - start);
-
-}
-
-
-
-std::string getFullDayWeather() {
-
-    double lat = 48.9226;
-
-    double lon = 24.7111;
-
-    std::string fullPlaceName = "Івано-Франківськ (Івано-Франківський район)";
-
-
-
-    std::string url = "https://api.open-meteo.com/v1/forecast?latitude=" + std::to_string(lat) + 
-
-                      "&longitude=" + std::to_string(lon) + 
-
-                      "&current=temperature_2m,relative_humidity_2m,apparent_temperature,surface_pressure,wind_speed_10m,wind_direction_10m,weather_code&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m&daily=sunrise,sunset&wind_speed_unit=ms&timezone=auto";
-
-
-
-    std::string resp = execCurl(url);
-
-    if (resp.empty() || resp.find("current") == std::string::npos) {
-
-        return "⚠️ Помилка отримання даних від погодного сервера.";
-
-    }
-
-
-
-    size_t currentPos = resp.find("\"current\":");
-
-    std::string currentBlock = (currentPos != std::string::npos) ? resp.substr(currentPos, 300) : resp;
-
-
-
-    std::string tempCur = extractJsonValue(currentBlock, "temperature_2m");
-
-    std::string appTemp = extractJsonValue(currentBlock, "apparent_temperature");
-
-    std::string humCur  = extractJsonValue(currentBlock, "relative_humidity_2m");
-
-    std::string press   = extractJsonValue(currentBlock, "surface_pressure");
-
-    std::string windCur = extractJsonValue(currentBlock, "wind_speed_10m");
-
-    std::string windDir = extractJsonValue(currentBlock, "wind_direction_10m");
-
-    std::string weatherCodeStr = extractJsonValue(currentBlock, "weather_code");
-
-
-
-    std::string sunriseFull = extractJsonValue(resp, "sunrise");
-
-    std::string sunsetFull = extractJsonValue(resp, "sunset");
-
-    std::string sunriseTime = (sunriseFull.length() >= 16) ? sunriseFull.substr(11, 5) : "07:07";
-
-    std::string sunsetTime = (sunsetFull.length() >= 16) ? sunsetFull.substr(11, 5) : "19:20";
-
-
-
-    int pressureMmHg = 741;
-
-    try {
-
-        if (!press.empty()) pressureMmHg = (int)(std::stod(press) / 1.33322);
-
-    } catch(...) {}
-
-
-
-    double windDirDeg = 250;
-
-    try { if (!windDir.empty()) windDirDeg = std::stod(windDir); } catch(...) {}
-
-
-
-    int wCode = 0;
-
-    try { if (!weatherCodeStr.empty()) wCode = std::stoi(weatherCodeStr); } catch(...) {}
-
-
-
-    std::string curIcon, curDesc;
-
-    getWeatherIconAndDesc(wCode, curIcon, curDesc);
-
-
-
-    time_t now = time(0);
-
-    tm* ltm = localtime(&now);
-
-    char dateBuffer[20];
-
-    strftime(dateBuffer, sizeof(dateBuffer), "%d.%m.%Y", ltm);
-
-
-
-    std::string result = "Погода " + fullPlaceName + ", " + std::string(dateBuffer) + "\n\n";
-
-    result += "Поточна\n";
-
-    result += curIcon + " +" + (tempCur.empty() ? "0" : tempCur) + "°C (Відчувається як +" + (appTemp.empty() ? "0" : appTemp) + "°C)\n";
-
-    result += curDesc + "\n";
-
-    result += "Тиск: " + std::to_string(pressureMmHg) + " мм рт.ст.\n";
-
-    result += "Вологість: " + (humCur.empty() ? "0" : humCur) + "%\n";
-
-    result += "Вітер: " + getWindDirection(windDirDeg) + ", " + (windCur.empty() ? "0" : windCur) + " м/с.\n";
-
-    result += "Схід Сонця: " + sunriseTime + " 🌞 Захід Сонця: " + sunsetTime + "\n\n";
-
-    
-
-    result += "Якість повітря 🌳 6 AQI\n";
-
-    result += "Магнітні бурі 👌 1 K-index\n\n";
-
-    
-
-    result += "Прогноз на весь день (00:00 - 23:00)\n";
-
-
-
-    for (int i = 0; i < 24; ++i) {
-
-        std::string hourStr = (i < 10 ? "0" : "") + std::to_string(i) + ":00";
-
-        
-
-        std::string hTemp = getArrayElement(resp, "temperature_2m", i);
-
-        std::string hWind = getArrayElement(resp, "wind_speed_10m", i);
-
-        std::string hWindDir = getArrayElement(resp, "wind_direction_10m", i);
-
-        std::string hPrec = getArrayElement(resp, "precipitation", i);
-
-        std::string hPrecProb = getArrayElement(resp, "precipitation_probability", i);
-
-        std::string hCode = getArrayElement(resp, "weather_code", i);
-
-
-
-        std::string hIcon, hDesc;
-
-        int codeVal = 0;
-
-        try { codeVal = std::stoi(hCode); } catch(...) {}
-
-        getWeatherIconAndDesc(codeVal, hIcon, hDesc);
-
-
-
-        double wDirVal = 0;
-
-        try { wDirVal = std::stod(hWindDir); } catch(...) {}
-
-
-
-        if (!hTemp.empty()) {
-
-            result += hourStr + " " + hIcon + " +" + hTemp + "°C, " + getWindDirection(wDirVal) + " " + hWind + " м/с.";
-
-            if (!hPrec.empty() && hPrec != "0" && hPrec != "0.0") {
-
-                result += " опади: " + hPrec + "мм";
-
-                if (!hPrecProb.empty()) result += " (~" + hPrecProb + "%)";
-
-            }
-
-            result += "\n";
-
+// Нижній регістр для ASCII + кирилиці (включно з Є І Ї Ґ)
+static std::string toLowerUa(const std::string& s) {
+    std::string r;
+    r.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x80) {
+            r += (char)std::tolower(c);
+            continue;
         }
-
-    }
-
-
-
-    result += "\n🔗 Джерело: https://sinoptik.ua/pohoda/ivano-frankivsk";
-
-    return result;
-
-}
-
-
-
-std::string getTomorrowWeather() {
-
-    double lat = 48.9226;
-
-    double lon = 24.7111;
-
-    std::string fullPlaceName = "Івано-Франківськ (Івано-Франківський район)";
-
-
-
-    std::string url = "https://api.open-meteo.com/v1/forecast?latitude=" + std::to_string(lat) + 
-
-                      "&longitude=" + std::to_string(lon) + 
-
-                      "&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m&wind_speed_unit=ms&timezone=auto";
-
-
-
-    std::string resp = execCurl(url);
-
-    if (resp.empty() || resp.find("hourly") == std::string::npos) {
-
-        return "⚠️ Помилка отримання даних від погодного сервера.";
-
-    }
-
-
-
-    time_t now = time(0) + 86400; 
-
-    tm* ltm = localtime(&now);
-
-    char dateBuffer[20];
-
-    strftime(dateBuffer, sizeof(dateBuffer), "%d.%m.%Y", ltm);
-
-
-
-    std::string result = "Погода на завтра: " + fullPlaceName + ", " + std::string(dateBuffer) + "\n\n";
-
-    result += "Прогноз на весь день (00:00 - 23:00)\n";
-
-
-
-    for (int i = 24; i < 48; ++i) {
-
-        int hourIndex = i - 24;
-
-        std::string hourStr = (hourIndex < 10 ? "0" : "") + std::to_string(hourIndex) + ":00";
-
-        
-
-        std::string hTemp = getArrayElement(resp, "temperature_2m", i);
-
-        std::string hWind = getArrayElement(resp, "wind_speed_10m", i);
-
-        std::string hWindDir = getArrayElement(resp, "wind_direction_10m", i);
-
-        std::string hPrec = getArrayElement(resp, "precipitation", i);
-
-        std::string hPrecProb = getArrayElement(resp, "precipitation_probability", i);
-
-        std::string hCode = getArrayElement(resp, "weather_code", i);
-
-
-
-        std::string hIcon, hDesc;
-
-        int codeVal = 0;
-
-        try { codeVal = std::stoi(hCode); } catch(...) {}
-
-        getWeatherIconAndDesc(codeVal, hIcon, hDesc);
-
-
-
-        double wDirVal = 0;
-
-        try { wDirVal = std::stod(hWindDir); } catch(...) {}
-
-
-
-        if (!hTemp.empty()) {
-
-            result += hourStr + " " + hIcon + " +" + hTemp + "°C, " + getWindDirection(wDirVal) + " " + hWind + " м/с.";
-
-            if (!hPrec.empty() && hPrec != "0" && hPrec != "0.0") {
-
-                result += " опади: " + hPrec + "мм";
-
-                if (!hPrecProb.empty()) result += " (~" + hPrecProb + "%)";
-
-            }
-
-            result += "\n";
-
+        if (c == 0xD0 && i + 1 < s.size()) {
+            unsigned char d = (unsigned char)s[i + 1];
+            if (d >= 0x90 && d <= 0x9F) { r += (char)0xD0; r += (char)(d + 0x20); ++i; continue; } // А–П
+            if (d >= 0xA0 && d <= 0xAF) { r += (char)0xD1; r += (char)(d - 0x20); ++i; continue; } // Р–Я
+            if (d >= 0x80 && d <= 0x8F) { r += (char)0xD1; r += (char)(d + 0x10); ++i; continue; } // Ѐ–Џ (Є, І, Ї...)
         }
-
+        if (c == 0xD2 && i + 1 < s.size() && (unsigned char)s[i + 1] == 0x90) { // Ґ -> ґ
+            r += (char)0xD2; r += (char)0x91; ++i; continue;
+        }
+        r += (char)c;
     }
-
-
-
-    result += "\n🔗 Джерело: https://sinoptik.ua/pohoda/ivano-frankivsk";
-
-    return result;
-
+    return r;
 }
 
+static std::string normalizeText(const std::string& s) {
+    return toLowerUa(trim(s));
+}
 
+// ======================= Мінімальний JSON-розбір =======================
+static unsigned hex4(const std::string& j, size_t pos) {
+    if (pos + 4 > j.size()) return 0xFFFD;
+    return (unsigned)std::strtoul(j.substr(pos, 4).c_str(), nullptr, 16);
+}
 
+// Читає JSON-рядок; p вказує на відкриваючу лапку. Обробляє \n, \", \\, \uXXXX і сурогатні пари (емодзі).
+static std::string readJsonString(const std::string& j, size_t p) {
+    std::string out;
+    if (p >= j.size() || j[p] != '"') return out;
+    ++p;
+    while (p < j.size()) {
+        char c = j[p];
+        if (c == '"') break;
+        if (c == '\\' && p + 1 < j.size()) {
+            char e = j[p + 1];
+            if (e == 'n') { out += '\n'; p += 2; }
+            else if (e == 't') { out += '\t'; p += 2; }
+            else if (e == 'r') { p += 2; }
+            else if (e == 'u') {
+                unsigned cp = hex4(j, p + 2);
+                p += 6;
+                if (cp >= 0xD800 && cp <= 0xDBFF && p + 5 < j.size() && j[p] == '\\' && j[p + 1] == 'u') {
+                    unsigned lo = hex4(j, p + 2);
+                    if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        p += 6;
+                    }
+                }
+                appendUtf8(out, cp);
+            }
+            else { out += e; p += 2; } // \" \\ \/
+        } else {
+            out += c;
+            ++p;
+        }
+    }
+    return out;
+}
+
+// Позиція значення після  "key":  (або npos)
+static size_t findKey(const std::string& j, const std::string& key, size_t from = 0) {
+    std::string pat = "\"" + key + "\":";
+    size_t p = j.find(pat, from);
+    if (p == std::string::npos) return std::string::npos;
+    p += pat.size();
+    while (p < j.size() && j[p] == ' ') ++p;
+    return p;
+}
+
+// Повертає вміст об'єкта  "key":{ ... }  разом з дужками
+static std::string getSection(const std::string& j, const std::string& key) {
+    std::string pat = "\"" + key + "\":{";
+    size_t p = j.find(pat);
+    if (p == std::string::npos) return "";
+    size_t start = p + pat.size() - 1;
+    int depth = 0;
+    for (size_t i = start; i < j.size(); ++i) {
+        if (j[i] == '{') ++depth;
+        else if (j[i] == '}') {
+            --depth;
+            if (depth == 0) return j.substr(start, i - start + 1);
+        }
+    }
+    return "";
+}
+
+static bool readScalar(const std::string& section, const std::string& key, double& out) {
+    size_t p = findKey(section, key);
+    if (p == std::string::npos) return false;
+    char* end = nullptr;
+    out = std::strtod(section.c_str() + p, &end);
+    return end != section.c_str() + p;
+}
+
+// Масив  "key":[a,b,c]  -> вектор рядків (лапки прибрано). Одиниці виміру ("key":"°C") не чіпає.
+static std::vector<std::string> readArray(const std::string& j, const std::string& key) {
+    std::vector<std::string> v;
+    std::string pat = "\"" + key + "\":[";
+    size_t p = j.find(pat);
+    if (p == std::string::npos) return v;
+    p += pat.size();
+    size_t end = j.find(']', p);
+    if (end == std::string::npos) return v;
+    std::string body = j.substr(p, end - p);
+    if (body.empty()) return v;
+    std::string cur;
+    for (size_t i = 0; i < body.size(); ++i) {
+        char c = body[i];
+        if (c == ',') { v.push_back(cur); cur.clear(); }
+        else if (c != '"' && c != ' ') cur += c;
+    }
+    v.push_back(cur);
+    return v;
+}
+
+static bool arrayDouble(const std::vector<std::string>& v, size_t i, double& out) {
+    if (i >= v.size() || v[i].empty() || v[i] == "null") return false;
+    char* end = nullptr;
+    out = std::strtod(v[i].c_str(), &end);
+    return end != v[i].c_str();
+}
+
+// ======================= Погода =======================
+static void getWeatherIconAndDesc(int code, std::string& icon, std::string& desc) {
+    switch (code) {
+        case 0:  icon = "☀️"; desc = "Ясно"; break;
+        case 1:  icon = "🌤"; desc = "Переважно ясно"; break;
+        case 2:  icon = "⛅️"; desc = "Мінлива хмарність"; break;
+        case 3:  icon = "☁️"; desc = "Похмуро"; break;
+        case 45: case 48: icon = "🌫"; desc = "Туман"; break;
+        case 51: case 53: case 55: icon = "🌧"; desc = "Мжичка"; break;
+        case 56: case 57: icon = "🌧"; desc = "Крижана мжичка"; break;
+        case 61: case 63: icon = "☁️☔️"; desc = "Похмуро, дощ"; break;
+        case 65: icon = "🌧☔️"; desc = "Сильний дощ"; break;
+        case 66: case 67: icon = "🌧"; desc = "Крижаний дощ"; break;
+        case 71: case 73: case 75: case 77: icon = "🌨"; desc = "Сніг"; break;
+        case 80: case 81: case 82: icon = "🌦"; desc = "Зливи"; break;
+        case 85: case 86: icon = "🌨"; desc = "Снігопад"; break;
+        case 95: case 96: case 99: icon = "⛈"; desc = "Гроза"; break;
+        default: icon = "☁️"; desc = "Хмарно"; break;
+    }
+}
+
+static std::string getWindDirection(double degree) {
+    static const char* names[8] = {"Пн", "Пн-Сх", "Сх", "Пд-Сх", "Пд", "Пд-Зх", "Зх", "Пн-Зх"};
+    degree = std::fmod(degree, 360.0);
+    if (degree < 0) degree += 360.0;
+    int idx = ((int)((degree + 22.5) / 45.0)) % 8;
+    return names[idx];
+}
+
+// +12.3°C / -3.1°C
+static std::string fmtTemp(double t) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%+.1f°C", t);
+    return buf;
+}
+
+// Реальна якість повітря (європейський індекс). Якщо не вдалося отримати — повертає "".
+static std::string getAirQualityLine() {
+    std::string url = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" + fmt(LAT, 4) +
+                      "&longitude=" + fmt(LON, 4) + "&current=european_aqi&timezone=auto";
+    std::string resp = execCurl(url, 15);
+    double aqi = 0;
+    if (!readScalar(getSection(resp, "current"), "european_aqi", aqi)) return "";
+
+    std::string level;
+    if (aqi <= 20) level = "добра";
+    else if (aqi <= 40) level = "прийнятна";
+    else if (aqi <= 60) level = "помірна";
+    else if (aqi <= 80) level = "погана";
+    else if (aqi <= 100) level = "дуже погана";
+    else level = "небезпечна";
+
+    return "Якість повітря 🌳 " + fmt(aqi, 0) + " AQI (" + level + ")\n";
+}
+
+// dayOffset: 0 — сьогодні, 1 — завтра
+static std::string buildWeather(int dayOffset) {
+    std::string url = "https://api.open-meteo.com/v1/forecast?latitude=" + fmt(LAT, 4) +
+                      "&longitude=" + fmt(LON, 4) +
+                      "&current=temperature_2m,relative_humidity_2m,apparent_temperature,surface_pressure,"
+                      "wind_speed_10m,wind_direction_10m,weather_code"
+                      "&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,"
+                      "wind_speed_10m,wind_direction_10m"
+                      "&daily=sunrise,sunset&wind_speed_unit=ms&forecast_days=2&timezone=auto";
+
+    std::string resp = execCurl(url, 30);
+    std::vector<std::string> hTemp = readArray(resp, "temperature_2m");
+    if (hTemp.empty()) return "⚠️ Помилка отримання даних від погодного сервера.";
+
+    time_t t = time(nullptr) + dayOffset * 86400;
+    tm lt = *localtime(&t);
+    char dateBuf[16];
+    strftime(dateBuf, sizeof(dateBuf), "%d.%m.%Y", &lt);
+
+    std::string result = (dayOffset == 0 ? "Погода " : "Погода на завтра: ");
+    result += PLACE_NAME + ", " + dateBuf + "\n\n";
+
+    // --- Схід / захід сонця (з масиву daily) ---
+    std::vector<std::string> sunrises = readArray(resp, "sunrise");
+    std::vector<std::string> sunsets  = readArray(resp, "sunset");
+    std::string sunriseTime = ((size_t)dayOffset < sunrises.size() && sunrises[dayOffset].size() >= 16)
+                                  ? sunrises[dayOffset].substr(11, 5) : "--:--";
+    std::string sunsetTime  = ((size_t)dayOffset < sunsets.size() && sunsets[dayOffset].size() >= 16)
+                                  ? sunsets[dayOffset].substr(11, 5) : "--:--";
+
+    // --- Поточна погода (тільки для сьогодні) ---
+    if (dayOffset == 0) {
+        std::string cur = getSection(resp, "current");
+        double temp, app, hum, press, wind, windDir, code;
+        if (readScalar(cur, "temperature_2m", temp)) {
+            if (!readScalar(cur, "apparent_temperature", app)) app = temp;
+            if (!readScalar(cur, "relative_humidity_2m", hum)) hum = 0;
+            if (!readScalar(cur, "surface_pressure", press)) press = 0;
+            if (!readScalar(cur, "wind_speed_10m", wind)) wind = 0;
+            if (!readScalar(cur, "wind_direction_10m", windDir)) windDir = 0;
+            if (!readScalar(cur, "weather_code", code)) code = 0;
+
+            std::string icon, desc;
+            getWeatherIconAndDesc((int)code, icon, desc);
+
+            result += "Поточна\n";
+            result += icon + " " + fmtTemp(temp) + " (Відчувається як " + fmtTemp(app) + ")\n";
+            result += desc + "\n";
+            if (press > 0) result += "Тиск: " + std::to_string((int)std::lround(press / 1.33322)) + " мм рт.ст.\n";
+            result += "Вологість: " + fmt(hum, 0) + "%\n";
+            result += "Вітер: " + getWindDirection(windDir) + ", " + fmt(wind, 1) + " м/с.\n";
+        }
+    }
+
+    result += "Схід Сонця: " + sunriseTime + " 🌞 Захід Сонця: " + sunsetTime + "\n";
+
+    if (dayOffset == 0) {
+        std::string aq = getAirQualityLine();
+        if (!aq.empty()) result += "\n" + aq;
+    }
+
+    result += "\nПрогноз на весь день (00:00 - 23:00)\n";
+
+    std::vector<std::string> hWind = readArray(resp, "wind_speed_10m");
+    std::vector<std::string> hDir  = readArray(resp, "wind_direction_10m");
+    std::vector<std::string> hPrec = readArray(resp, "precipitation");
+    std::vector<std::string> hProb = readArray(resp, "precipitation_probability");
+    std::vector<std::string> hCode = readArray(resp, "weather_code");
+
+    for (int h = 0; h < 24; ++h) {
+        size_t i = (size_t)(dayOffset * 24 + h);
+        double temp;
+        if (!arrayDouble(hTemp, i, temp)) continue;
+
+        double wind = 0, dir = 0, prec = 0, prob = -1, code = 0;
+        arrayDouble(hWind, i, wind);
+        arrayDouble(hDir, i, dir);
+        arrayDouble(hPrec, i, prec);
+        if (!arrayDouble(hProb, i, prob)) prob = -1;
+        arrayDouble(hCode, i, code);
+
+        std::string icon, desc;
+        getWeatherIconAndDesc((int)code, icon, desc);
+
+        char hourBuf[8];
+        snprintf(hourBuf, sizeof(hourBuf), "%02d:00", h);
+
+        result += std::string(hourBuf) + " " + icon + " " + fmtTemp(temp) + ", " +
+                  getWindDirection(dir) + " " + fmt(wind, 1) + " м/с.";
+        if (prec > 0.0) {
+            result += " опади: " + fmt(prec, 1) + " мм";
+            if (prob >= 0) result += " (~" + fmt(prob, 0) + "%)";
+        }
+        result += "\n";
+    }
+
+    result += "\n🔗 Джерело: " + SOURCE_URL;
+    return result;
+}
+
+// ======================= main =======================
 int main() {
-
 #ifdef _WIN32
-
     SetConsoleOutputCP(65001);
-
     SetConsoleCP(65001);
-
 #endif
 
+    // --- Налаштування ---
+    std::string token;
+    const char* envToken = getenv("TG_BOT_TOKEN");
+    if (envToken) token = trim(envToken);
+    if (token.empty()) token = readTextFile("token.txt");
+    if (token.empty()) {
+        std::cerr << "❌ Немає токена. Створіть token.txt або задайте змінну TG_BOT_TOKEN." << std::endl;
+        return 1;
+    }
 
+    std::string zoomLink = readTextFile("zoom.txt");
 
-    std::string token = "8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw";
+    std::set<long long> allowedChats;
+    {
+        std::ifstream f("allowed_chats.txt");
+        std::string line;
+        while (std::getline(f, line)) {
+            line = trim(line);
+            if (!line.empty()) allowedChats.insert(std::strtoll(line.c_str(), nullptr, 10));
+        }
+    }
 
-
+    long long activeChatForCron = 0;
+    {
+        std::string s = readTextFile("active_chat.txt");
+        if (!s.empty()) activeChatForCron = std::strtoll(s.c_str(), nullptr, 10);
+    }
 
     std::cout << "🤖 Бот «Живчик» (Івано-Франківськ - повний день) запущено!" << std::endl;
 
-
-
-    long long currentOffset = 0; 
-
-    long long lastProcessedUpdateId = -1;
-
-    long long activeChatIdForCron = 0;
-
-
+    long long offset = 0;
+    int lastSentDay = -1;
 
     while (true) {
-
-        time_t now = time(0);
-
-        tm* ltm = localtime(&now);
-
-        int currentHour = ltm->tm_hour;
-
-        int currentMin = ltm->tm_min;
-
-        int currentDay = ltm->tm_mday;
-
-
-
-        // Щоденна автоматична відправка погоди о 07:00 ранку
-
-        if (currentHour == 7 && currentMin == 0 && lastSentDay != currentDay && activeChatIdForCron != 0) {
-
-            lastSentDay = currentDay;
-
-            std::string weatherReport = getFullDayWeather();
-
-            lastWeatherMessageId = sendMessageAndGetId(token, std::to_string(activeChatIdForCron), weatherReport);
-
-            lastWeatherChatId = activeChatIdForCron;
-
+        // --- Щоденна розсилка ---
+        time_t now = time(nullptr);
+        tm ltm = *localtime(&now);
+        if (ltm.tm_hour == DAILY_HOUR && lastSentDay != ltm.tm_mday && activeChatForCron != 0) {
+            lastSentDay = ltm.tm_mday;
+            sendMessage(token, activeChatForCron, buildWeather(0));
         }
 
-
-
-        std::string content = execCurl("https://api.telegram.org/bot" + token + "/getUpdates?offset=" + std::to_string(currentOffset) + "&timeout=2");
-
-
-
-        if (!content.empty() && content.find("update_id") != std::string::npos) {
-
-            std::string currentUpdateIdStr = extractJsonValue(content, "update_id");
-
-            if (!currentUpdateIdStr.empty() && currentUpdateIdStr != "0") {
-
-                try {
-
-                    long long updateId = std::stoll(currentUpdateIdStr);
-
-
-
-                    // Обов'язково зсуваємо offset одразу, щоб Telegram не надсилав той самий апдейт повторно
-
-                    currentOffset = updateId + 1;
-
-
-
-                    if (updateId > lastProcessedUpdateId) {
-
-                        lastProcessedUpdateId = updateId;
-
-                        currentOffset = updateId + 1;
-
-
-
-                        // Перевіряємо, чи це саме звичайне повідомлення (ігноруємо edited_message тощо)
-
-                        size_t msgBlockPos = content.find("\"message\":");
-
-                        if (msgBlockPos == std::string::npos) {
-
-                            continue; // Якщо це не повідомлення, пропускаємо
-
-                        }
-
-                        
-
-                        std::string msgBlock = content.substr(msgBlockPos, 500);
-
-                        std::string rawMsgText = extractJsonValue(msgBlock, "text");
-
-                        std::string chatIdStr = extractChatId(msgBlock);
-
-                        
-
-                        if (!chatIdStr.empty()) {
-
-                            activeChatIdForCron = std::stoll(chatIdStr);
-
-                        }
-
-
-
-                        if (rawMsgText.empty()) {
-
-                            continue; // Якщо немає тексту, пропускаємо
-
-                        }
-
-
-
-                        std::string msgText = decodeUnicode(rawMsgText);
-
-                        std::string cleanText = normalizeText(msgText); 
-
-
-
-                        std::cout << "📩 Отримано: " << msgText << std::endl;
-
-
-
-                        // Перевірка команд
-
-                        if (cleanText.find("старт") == 0 || cleanText.find("/start") == 0) {
-
-                            std::string helpText = "🤖 Доступні команди бота «Живчик»:\n\n"
-
-                                                   "🌤 **погода** — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
-
-                                                   "📅 **погода завтра** — прогноз погоди на весь наступний день;\n"
-
-                                                   "💻 **дистанційка** — посилання на дистанційне підключення до навчання (Zoom);\n"
-
-                                                   "🌅 **добрий ранок** — привітатися з ботом;\n"
-
-                                                   "ℹ️ **старт** — показати цей список команд.";
-
-                            sendMessageAndGetId(token, chatIdStr, helpText);
-
-                        }
-
-                        else if (cleanText.find("добрий ранок") != std::string::npos) {
-
-                            sendMessageAndGetId(token, chatIdStr, "☀️ Доброго ранку! Гарного та продуктивного дня! 😊");
-
-                        }
-
-                        else if (cleanText.find("погода завтра") != std::string::npos) {
-
-                            std::string weatherReport = getTomorrowWeather();
-
-                            sendMessageAndGetId(token, chatIdStr, weatherReport);
-
-                        }
-
-                        else if (cleanText.find("дистанційка") != std::string::npos) {
-
-                            std::string distText = "💻 Дистанційне навчання (Zoom)\n\n🔗 Посилання на дистанційне підключення до навчання:\nhttps://us02web.zoom.us/j/89606571415?pwd=fjpuGtJ8s0JP8YouXnuUx2o3iaQ5IC.1";
-
-                            sendMessageAndGetId(token, chatIdStr, distText);
-
-                        }
-
-                        else if (cleanText.find("погода") != std::string::npos) {
-
-                            std::string weatherReport = getFullDayWeather();
-
-                            sendMessageAndGetId(token, chatIdStr, weatherReport);
-
-                        }
-
-                    }
-
-                } catch (...) {}
-
+        // --- Long polling: curl чекає до 20 с, отже додатковий sleep не потрібен ---
+        std::string content = execCurl("https://api.telegram.org/bot" + token +
+                                       "/getUpdates?offset=" + std::to_string(offset) + "&timeout=20", 40);
+
+        if (content.empty()) { // немає інтернету / збій curl
+            std::this_thread::sleep_for(std::chrono::seconds(3));
+            continue;
+        }
+        if (!contains(content, "\"ok\":true")) {
+            std::cerr << "⚠️ Telegram повернув помилку: " << content << std::endl;
+            std::this_thread::sleep_for(std::chrono::seconds(5));
+            continue;
+        }
+
+        // --- Розбиваємо відповідь на окремі апдейти ---
+        std::vector<size_t> starts;
+        for (size_t p = content.find("\"update_id\":"); p != std::string::npos;
+             p = content.find("\"update_id\":", p + 12)) {
+            starts.push_back(p);
+        }
+
+        for (size_t k = 0; k < starts.size(); ++k) {
+            size_t endPos = (k + 1 < starts.size()) ? starts[k + 1] : content.size();
+            std::string chunk = content.substr(starts[k], endPos - starts[k]);
+
+            size_t idPos = findKey(chunk, "update_id");
+            if (idPos == std::string::npos) continue;
+            long long updateId = std::strtoll(chunk.c_str() + idPos, nullptr, 10);
+            if (updateId + 1 > offset) offset = updateId + 1; // підтверджуємо апдейт
+
+            // Тільки звичайні повідомлення (edited_message тощо ігноруємо)
+            size_t msgPos = chunk.find("\"message\":{");
+            if (msgPos == std::string::npos) continue;
+
+            const std::string chatPat = "\"chat\":{\"id\":";
+            size_t chatPos = chunk.find(chatPat, msgPos);
+            if (chatPos == std::string::npos) continue;
+            long long chatId = std::strtoll(chunk.c_str() + chatPos + chatPat.size(), nullptr, 10);
+
+            // Текст повідомлення — останнє "text" у блоці (на випадок reply_to_message)
+            size_t textPos = chunk.rfind("\"text\":\"");
+            if (textPos == std::string::npos || textPos < msgPos) continue;
+            std::string msgText = readJsonString(chunk, textPos + 7);
+            if (msgText.empty()) continue;
+
+            if (!allowedChats.empty() && allowedChats.find(chatId) == allowedChats.end()) {
+                std::cout << "⛔ Чат " << chatId << " не в списку дозволених" << std::endl;
+                continue;
             }
 
+            if (chatId != activeChatForCron) {
+                activeChatForCron = chatId;
+                writeTextFile("active_chat.txt", std::to_string(chatId));
+            }
+
+            std::cout << "📩 Отримано: " << msgText << std::endl;
+            std::string cleanText = normalizeText(msgText);
+
+            if (startsWith(cleanText, "старт") || startsWith(cleanText, "/start")) {
+                sendMessage(token, chatId,
+                    "🤖 Доступні команди бота «Живчик»:\n\n"
+                    "🌤 погода — повний погодний прогноз на сьогодні (Івано-Франківськ);\n"
+                    "📅 погода завтра — прогноз погоди на весь наступний день;\n"
+                    "💻 дистанційка — посилання на дистанційне підключення до навчання (Zoom);\n"
+                    "🌅 добрий ранок — привітатися з ботом;\n"
+                    "ℹ️ старт — показати цей список команд.");
+            }
+            else if (contains(cleanText, "добрий ранок")) {
+                sendMessage(token, chatId, "☀️ Доброго ранку! Гарного та продуктивного дня! 😊");
+            }
+            else if (contains(cleanText, "погода завтра")) {
+                sendMessage(token, chatId, buildWeather(1));
+            }
+            else if (contains(cleanText, "дистанційка")) {
+                if (zoomLink.empty())
+                    sendMessage(token, chatId, "⚠️ Посилання на Zoom ще не налаштоване.");
+                else
+                    sendMessage(token, chatId,
+                        "💻 Дистанційне навчання (Zoom)\n\n🔗 Посилання на дистанційне підключення до навчання:\n" + zoomLink);
+            }
+            else if (contains(cleanText, "погода")) {
+                sendMessage(token, chatId, buildWeather(0));
+            }
         }
-
-
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
-
     }
 
-
-
     return 0;
-
-} 
-
+}

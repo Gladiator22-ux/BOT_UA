@@ -515,7 +515,7 @@ int main() {
 
     // --- Налаштування ---
     std::string token;
-    const char* envToken = getenv("8659591310:AAE6t8dnwTp6ge51kVrovxksv579zQWuycw");
+    const char* envToken = getenv("TG_BOT_TOKEN");
     if (envToken) token = trim(envToken);
     if (token.empty()) token = readTextFile("token.txt");
     if (token.empty()) {
@@ -523,7 +523,7 @@ int main() {
         return 1;
     }
 
-    std::string zoomLink = getEnv(" https://us02web.zoom.us/j/89606571415?pwd=fjpuGtJ8s0JP8YouXnuUx2o3iaQ5IC.1");
+    std::string zoomLink = getEnv("ZOOM_LINK");
     if (zoomLink.empty()) zoomLink = readTextFile("zoom.txt");
 
     std::set<long long> allowedChats;
@@ -538,7 +538,7 @@ int main() {
 
     {
         // ALLOWED_CHATS="123456,-100987654"
-        std::string env = getEnv("-1003626174280");
+        std::string env = getEnv("ALLOWED_CHATS");
         std::string num;
         for (size_t i = 0; i <= env.size(); ++i) {
             if (i == env.size() || env[i] == ',') {

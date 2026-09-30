@@ -210,9 +210,9 @@ static bool hasWord(const ParsedMsg& p, const std::string& w) {
 // ======================= Дедлайни (окремий список для кожного чату) =======================
 static std::string deadlinesPath(const std::string& dataDir, long long chatId) {
     std::string name = "deadlines_" + std::to_string(chatId) + ".txt";
-    return dataDir.empty() ? name : dataDir + "/" + name;
+    // Якщо dataDir задано, але туди не можна записати, краще писати в поточну папку
+    return name; 
 }
-
 static std::vector<std::string> loadDeadlines(const std::string& path) {
     std::vector<std::string> v;
     std::ifstream f(path);

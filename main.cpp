@@ -668,7 +668,7 @@ int main() {
                 writeTextFile(activeChatFile, std::to_string(chatId));
             }
 
-            std::cout << "📩 Отримано: " << msgText << std::endl;
+          std::cout << "📩 Отримано: " << msgText << std::endl;
             ParsedMsg pm = parseMsg(msgText);
             if (pm.low.empty()) continue;
             const std::string& w0 = pm.low[0];
@@ -718,13 +718,13 @@ int main() {
                     "🌅 добрий ранок — привітатися з ботом;\n"
                     "ℹ️ старт — показати цей список команд.");
             }
-            else if (contains(cleanText, "дедл")) {
+            else if (w0 == "дедлайн" || w0 == "дедлайни") {
                 sendMessage(token, chatId, formatDeadlines(loadDeadlines(dlPath)));
             }
-            else if ((contains(cleanText, "добр") && contains(cleanText, "ран")) ) {
+            else if (w0 == "добрий" && pm.low.size() > 1 && pm.low[1] == "ранок") {
                 sendMessage(token, chatId, "☀️ Доброго ранку! Гарного та продуктивного дня! 😊");
             }
-            else if (contains(cleanText, "дистанц") || hasWord(pm, "зум") || hasWord(pm, "zoom")) {
+            else if (w0 == "дистанційка" || w0 == "дистанционка" || w0 == "зум" || w0 == "zoom") {
                 std::vector<std::string> links = splitLinks(zoomLink);
                 if (links.empty()) {
                     sendMessage(token, chatId, "⚠️ Посилання на дистанційне навчання ще не налаштоване.");
@@ -734,8 +734,9 @@ int main() {
                     sendMessage(token, chatId, s);
                 }
             }
-            else if (contains(cleanText, "погод") || contains(cleanText, "прогноз")) {
-                sendMessage(token, chatId, buildWeather(contains(cleanText, "завтра") ? 1 : 0));
+            else if (w0 == "погода" || w0 == "прогноз") {
+                bool isTomorrow = (cleanText.find("завтра") != std::string::npos);
+                sendMessage(token, chatId, buildWeather(isTomorrow ? 1 : 0));
             }
         }
     }

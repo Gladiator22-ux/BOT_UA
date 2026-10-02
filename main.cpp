@@ -1040,7 +1040,7 @@ static std::string shortText(const std::string& s, size_t n) {
 
 // err — остання рядок помилки від yt-dlp (для діагностики)
 static bool downloadVideo(const std::string& url, const std::string& outFile,
-                          const std::string& cookies, std::string& err) {
+                          const std::string& cookies, std::string& err, bool impersonate = false) {
     std::string errFile = tmpName("err_");
     std::string cmd;
 #ifndef _WIN32
@@ -1048,6 +1048,7 @@ static bool downloadVideo(const std::string& url, const std::string& outFile,
 #endif
     cmd += "yt-dlp --no-playlist --socket-timeout 20 --max-filesize 49M --merge-output-format mp4 "
            "-f \"b[ext=mp4]/b\" -o \"" + outFile + "\" ";
+    if (impersonate) cmd += "--impersonate chrome ";
     if (!cookies.empty()) cmd += "--cookies \"" + cookies + "\" ";
     cmd += "\"" + url + "\"";
 #ifdef _WIN32
@@ -1066,6 +1067,32 @@ static bool downloadVideo(const std::string& url, const std::string& outFile,
         if (err.empty()) err = "yt-dlp завершився з кодом " + std::to_string(code);
     }
     return ok;
+}
+
+// Дістає посилання на mp4 з відповіді tikwm: {"code":0,"data":{...,"play":"https://...mp4",...}}
+static std::string extractTikwmPlay(const std::string& resp) {
+    size_t p = findKey(resp, "play");
+    if (p == std::string::npos || p >= resp.size() || resp[p] != '"') return "";
+    std::string u = readJsonString(resp, p);
+    if (startsWith(u, "/")) u = "https://www.tikwm.com" + u;
+    return u;
+}
+
+// Запасний варіант для TikTok, коли yt-dlp блокують: безкоштовний сервіс tikwm.com
+static bool downloadViaTikwm(const std::string& url, const std::string& outFile, std::string& err) {
+    std::string resp = runAndRead("curl -s -G --max-time 30 --data-urlencode \"url=" + url +
+                                  "\" \"https://www.tikwm.com/api/\"");
+    std::string mp4 = extractTikwmPlay(resp);
+    if (mp4.empty()) { err = "tikwm: " + shortText(resp, 150); return false; }
+    // адреса йде в командний рядок — перевіряємо
+    if (!startsWith(mp4, "https://") || !safeUrlChars(mp4)) { err = "tikwm: підозріле посилання на відео"; return false; }
+
+    std::string cmd = "curl -s -L --max-time 120 --max-filesize 52000000 -o \"" + outFile + "\" \"" + mp4 + "\"";
+    system(cmd.c_str());
+    long long sz = fileSize(outFile);
+    if (sz < 10000)            { err = "tikwm: файл не завантажився"; return false; }
+    if (sz > 49LL * 1024 * 1024) { err = "tikwm: відео більше 49 МБ"; return false; }
+    return true;
 }
 
 static bool sendVideo(const std::string& token, long long chatId, const std::string& file, const std::string& caption) {
@@ -1095,7 +1122,27 @@ static void processVideoLink(const std::string& token, long long chatId, long lo
     std::string file = tmpName("vid_") + ".mp4";
     std::cout << "🎬 Качаю " << source << ": " << url << std::endl;
     std::string dlErr;
-    bool got = downloadVideo(url, file, source == "Instagram" ? cookies : "", dlErr);
+    bool got = false;
+    if (source == "TikTok") {
+        // 1) yt-dlp з імітацією браузера (потрібен curl_cffi), 2) yt-dlp без неї, 3) запасний сервіс
+        got = downloadVideo(url, file, "", dlErr, true);
+        if (!got && contains(dlErr, "mpersonat")) {
+            remove(file.c_str());
+            got = downloadVideo(url, file, "", dlErr, false);
+        }
+        if (!got) {
+            remove(file.c_str());
+            std::cout << "↪️ yt-dlp не впорався з TikTok, пробую запасний варіант (tikwm)" << std::endl;
+            std::string e2;
+            if (downloadViaTikwm(url, file, e2)) got = true;
+            else {
+                std::cerr << "❌ " << e2 << std::endl;
+                dlErr += "\n" + e2;
+            }
+        }
+    } else {
+        got = downloadVideo(url, file, cookies, dlErr, false);
+    }
 
     if (got) {
         std::string cap = "🎬 " + source + (who.empty() ? "" : " • від " + who);
@@ -1369,10 +1416,23 @@ int main() {
                 sendMessage(token, chatId, buildPencilTop(pencilPath, loadMembers(membersPath)));
             }
             else if (w0 == "відеотест") {
+                std::string imperOut = runAndRead("yt-dlp --list-impersonate-targets");
+                std::string imperLine = "невідомо";
+                {
+                    std::string low = toLowerUa(imperOut);
+                    size_t cp = low.find("chrome");
+                    if (cp != std::string::npos) {
+                        size_t ls = low.rfind('\n', cp);
+                        size_t le = low.find('\n', cp);
+                        imperLine = shortText(trim(imperOut.substr(ls == std::string::npos ? 0 : ls + 1,
+                                      (le == std::string::npos ? imperOut.size() : le) - (ls == std::string::npos ? 0 : ls + 1))), 120);
+                    } else imperLine = "chrome не знайдено";
+                }
                 sendMessage(token, chatId,
                     "🛠 Діагностика відео:\n"
                     "yt-dlp: " + shortText(firstLine(runAndRead("yt-dlp --version")), 200) + "\n"
                     "ffmpeg: " + shortText(firstLine(runAndRead("ffmpeg -version")), 200) + "\n"
+                    "Імперсонація (curl_cffi): " + imperLine + "\n"
                     "IG_COOKIES: " + (igCookies.empty() ? "не заданий" : igCookies) + "\n"
                     "Видаляти оригінал: " + (deleteOriginal ? "так" : "ні"));
             }

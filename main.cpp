@@ -353,15 +353,21 @@ static std::vector<Rating> loadRatings(const std::string& path) {
     return v;
 }
 
-static void saveRatings(const std::string& path, const std::vector<Rating>& v) {
+static bool saveRatings(const std::string& path, const std::vector<Rating>& v) {
     std::ofstream f(path.c_str(), std::ios::trunc);
+    if (!f.is_open()) {
+        std::cerr << "❌ Не можу записати файл: " << path << std::endl;
+        return false;
+    }
     for (size_t i = 0; i < v.size(); ++i)
         f << v[i].date << "|" << v[i].rater << "|" << v[i].target << "|" << v[i].score << "|"
           << cleanField(v[i].comment) << "\n";
+    f.flush();
+    return f.good();
 }
 
-// true — якщо це перезапис сьогоднішньої оцінки
-static bool addRating(const std::string& path, long long rater, long long target, int score, const std::string& comment) {
+// 0 — нова оцінка, 1 — перезапис сьогоднішньої, -1 — не вдалося зберегти
+static int addRating(const std::string& path, long long rater, long long target, int score, const std::string& comment) {
     std::vector<Rating> v = loadRatings(path);
     std::string today = dateStr(0);
     bool updated = false;
@@ -377,8 +383,8 @@ static bool addRating(const std::string& path, long long rater, long long target
         r.date = today; r.rater = rater; r.target = target; r.score = score; r.comment = comment;
         v.push_back(r);
     }
-    saveRatings(path, v);
-    return updated;
+    if (!saveRatings(path, v)) return -1;
+    return updated ? 1 : 0;
 }
 
 struct Stat { int cnt[6]; int n, sum, n7, sum7; };
@@ -779,6 +785,23 @@ int main() {
 
     // DATA_DIR — папка постійного тому (на Northflank, напр. /data), щоб дані не губилися після рестарту
     std::string dataDir = getEnv("DATA_DIR");
+    if (!dataDir.empty()) {
+#ifndef _WIN32
+        system(("mkdir -p \"" + dataDir + "\" 2>/dev/null").c_str());
+#endif
+        std::string testFile = dataDir + "/.write_test";
+        std::ofstream tf(testFile.c_str(), std::ios::trunc);
+        if (tf.is_open()) {
+            tf << "ok";
+            tf.close();
+            remove(testFile.c_str());
+            std::cout << "✅ DATA_DIR доступна для запису: " << dataDir << std::endl;
+        } else {
+            std::cerr << "❌ DATA_DIR '" << dataDir << "' НЕ доступна для запису (немає тому або прав). "
+                         "Пишу в поточну папку — дані зникнуть після рестарту!" << std::endl;
+            dataDir.clear();
+        }
+    }
     std::string activeChatFile = dataDir.empty() ? "active_chat.txt" : dataDir + "/active_chat.txt";
 
     long long activeChatForCron = 0;
@@ -944,10 +967,14 @@ int main() {
                     std::string comment;
                     for (size_t i = si + 1; i < pm.orig.size(); ++i) { if (!comment.empty()) comment += ' '; comment += pm.orig[i]; }
                     touchMember(membersPath, target);
-                    bool upd = addRating(ratingsPath, sender.id, target.id, score, comment);
+                    int res = addRating(ratingsPath, sender.id, target.id, score, comment);
                     std::string tn = target.name.empty() ? target.username : target.name;
-                    sendMessage(token, chatId, std::string(upd ? "🔄 Оцінку оновлено: " : "✅ Оцінку записано: ") +
-                                tn + " — " + std::to_string(score) + "/5" + (comment.empty() ? "" : "\n💬 " + comment));
+                    if (res < 0) {
+                        sendMessage(token, chatId, "❌ Не вдалося зберегти оцінку: немає доступу до сховища (перевір DATA_DIR / том).");
+                    } else {
+                        sendMessage(token, chatId, std::string(res == 1 ? "🔄 Оцінку оновлено: " : "✅ Оцінку записано: ") +
+                                    tn + " — " + std::to_string(score) + "/5" + (comment.empty() ? "" : "\n💬 " + comment));
+                    }
                 }
             }
             else if (w0 == "рейтинг" || w0 == "статистика") {

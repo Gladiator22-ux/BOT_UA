@@ -1,4 +1,5 @@
-// Бот «Живчик» — Івано-Франківськ, погода на сьогодні/завтра, дистанційка, дедлайни, оцінювання учасників.
+// Бот «Живчик» — Івано-Франківськ, погода на сьогодні/завтра, дистанційка, дедлайни, оцінювання учасників,
+// ранкові привітання, олівець, передбачення, заряд.
 // Збірка: C++11 і вище (Code::Blocks: Settings -> Compiler -> "Have g++ follow C++11 ISO standard").
 // Потрібен curl у PATH (у Windows 10/11 він вбудований).
 //
@@ -10,7 +11,7 @@
 //   zoom.txt            — посилання на Zoom (необов'язково)
 //   allowed_chats.txt   — дозволені chat_id, по одному в рядок (необов'язково;
 //                         якщо файлу немає — бот відповідає всім)
-//   active_chat.txt     — створюється ботом сам: чат для щоденної розсилки о 07:00
+//   active_chat.txt     — створюється ботом сам: чат для щоденної розсилки о 07:00 і 07:30
 
 #include <iostream>
 #include <fstream>
@@ -21,6 +22,7 @@
 #include <algorithm>
 #include <thread>
 #include <chrono>
+#include <random>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -37,7 +39,9 @@ static const double      LAT        = 48.9226;
 static const double      LON        = 24.7111;
 static const std::string PLACE_NAME = "Івано-Франківськ (Івано-Франківський район)";
 static const std::string SOURCE_URL = "https://sinoptik.ua/pohoda/ivano-frankivsk";
-static const int         DAILY_HOUR = 7;   // година щоденної розсилки
+static const int         DAILY_HOUR = 7;   // година щоденної розсилки погоди (07:00)
+static const int         GREET_HOUR = 7;   // ранкове привітання: година
+static const int         GREET_MIN  = 30;  // ранкове привітання: хвилина (07:30)
 
 // ======================= Допоміжні функції =======================
 static std::string trim(const std::string& s) {
@@ -738,6 +742,212 @@ static std::string buildWeather(int dayOffset) {
     return result;
 }
 
+// ======================= Випадковість і фрази =======================
+static std::mt19937& rng() {
+    static std::mt19937 g((unsigned)time(nullptr) ^
+        (unsigned)std::chrono::steady_clock::now().time_since_epoch().count());
+    return g;
+}
+
+static int randInt(int a, int b) {
+    std::uniform_int_distribution<int> d(a, b);
+    return d(rng());
+}
+
+// Вибір фрази, що не повторює попередню
+static const std::string& pickPhrase(const std::vector<std::string>& v, int& last) {
+    int n = (int)v.size();
+    int i = randInt(0, n - 1);
+    if (n > 1 && i == last) i = (i + 1 + randInt(0, n - 2)) % n;
+    last = i;
+    return v[i];
+}
+
+static const std::vector<std::string>& morningOpenings() {
+    static const std::vector<std::string> v = {
+        "☀️ Доброго ранку, Живчики!",
+        "🌅 Ранок добрий, команда!",
+        "☕️ Доброго ранку! Кава вже на вас чекає.",
+        "🌞 Прокидаємось і сяємо!",
+        "🐓 Півні вже проспівали — час вставати!",
+        "🌸 Добрий ранок! Сьогодні буде гарний день.",
+        "🍀 Доброго ранку, любі мої!",
+        "🚀 Новий день — нові можливості!",
+        "🥐 Ранок настав, а з ним і смачний настрій!"
+    };
+    return v;
+}
+
+static const std::vector<std::string>& morningWishes() {
+    static const std::vector<std::string> v = {
+        "Нехай усе вдається з першої спроби.",
+        "Бажаю легких пар і м'яких дедлайнів.",
+        "Нехай інтернет не підводить, а Zoom не глючить.",
+        "Усміхніться — вам це личить 😊",
+        "Нехай сьогодні буде більше приємного, ніж потрібного.",
+        "Хай день буде продуктивним, а настрій — відмінним.",
+        "Ви молодці, і сьогодні це знову стане очевидним.",
+        "Не забудьте поснідати й випити води 💧",
+        "Хай сьогодні вам щастить у всьому, навіть у дрібницях.",
+        "Нехай цей день принесе хоча б три приводи для радості."
+    };
+    return v;
+}
+
+static const std::vector<std::string>& goodPredictions() {
+    static const std::vector<std::string> v = {
+        "Сьогодні тобі пощастить там, де ти найменше цього чекаєш.",
+        "Зірки кажуть: усе, що ти відкладав, сьогодні піде легко.",
+        "На тебе чекає приємна несподіванка. Не пропусти її.",
+        "Твоя ідея сьогодні зайде з першого разу.",
+        "Хтось сьогодні скаже тобі добре слово. Прийми його без заперечень.",
+        "День буде спокійним, а вечір — особливо теплим.",
+        "Те, що здавалося складним, виявиться простіше, ніж ти думав.",
+        "Сьогодні ти будеш у потрібному місці в потрібний час.",
+        "Тебе чекає маленька перемога. Святкуй її по-справжньому.",
+        "Удача сьогодні на твоєму боці. Користуйся.",
+        "Сьогодні ти зробиш більше, ніж планував, і навіть не втомишся.",
+        "Хтось із друзів згадає про тебе саме тоді, коли це найпотрібніше."
+    };
+    return v;
+}
+
+static const std::vector<std::string>& ironicPredictions() {
+    static const std::vector<std::string> v = {
+        "Сьогодні ти неодмінно щось зробиш. Можливо, навіть завтра.",
+        "Зірки радять: не плануй нічого важливого. Хоча вони й самі нічого не планують.",
+        "Тебе чекає складний вибір: полежати ще п'ять хвилин чи ще десять.",
+        "Дедлайн ближче, ніж здається, а мотивація далі, ніж хотілося б.",
+        "Сьогодні ти будеш неймовірно продуктивним, поки не відкриєш телефон.",
+        "Чекай на несподіванку: хтось напише в чат «є хвилинка?» і зникне.",
+        "Сьогодні вдалий день, щоб почати нове життя. З понеділка.",
+        "Тебе очікує зустріч із чимось неочікуваним. Скоріш за все, зі стіною.",
+        "Сьогодні в тебе все під контролем. Ну, майже. Ну, трохи.",
+        "Інтернет сьогодні тебе не підведе. Підведе щось інше, але сюрприз.",
+        "Сьогодні ти випадково зробиш щось геніальне й нікому не розкажеш.",
+        "Прогноз: хмарно, з проясненнями в розкладі та ймовірними опадами з вимог викладачів."
+    };
+    return v;
+}
+
+static const std::vector<std::string>& chargePhrases() {
+    static const std::vector<std::string> v = {
+        "Ти сильніший, ніж думаєш. Вперед!",
+        "Не чекай ідеального моменту — створи його.",
+        "Кожен великий результат починається з маленького кроку.",
+        "Падати — нормально. Підводитись — обов'язково.",
+        "Сьогодні ти ближче до мети, ніж учора.",
+        "Не порівнюй себе з іншими. Порівнюй із собою вчорашнім.",
+        "Складно? Значить, ти росте.",
+        "Роби що можеш, з тим що маєш, там де ти є.",
+        "Втома мине, а результат залишиться.",
+        "Ти вже пройшов шлях, на який інші досі не наважились.",
+        "Невдача — це просто крок, а не вирок.",
+        "Дисципліна важливіша за натхнення, але натхнення теж не завадить 😉",
+        "Роби сьогодні те, за що завтра скажеш собі «дякую».",
+        "Маленький прогрес — теж прогрес. Продовжуй.",
+        "Ти молодець. Просто не забувай про це."
+    };
+    return v;
+}
+
+static std::string buildMorningGreeting() {
+    static int lo = -1, lw = -1;
+    return pickPhrase(morningOpenings(), lo) + "\n\n" + pickPhrase(morningWishes(), lw);
+}
+
+static std::string buildPrediction() {
+    static int lg = -1, li = -1;
+    std::string s = (randInt(0, 1) == 0) ? pickPhrase(goodPredictions(), lg)
+                                          : pickPhrase(ironicPredictions(), li);
+    return "🔮 Передбачення на сьогодні:\n\n" + s +
+           "\n\n🎲 Щасливе число: " + std::to_string(randInt(1, 99));
+}
+
+static std::string buildCharge() {
+    static int lc = -1;
+    return "⚡️ Заряд:\n\n" + pickPhrase(chargePhrases(), lc) + "\n\nУдачі! 🍀";
+}
+
+// ======================= Олівець =======================
+static const int  PENCIL_MAX_GAIN     = 10;   // максимум +10 см
+static const int  PENCIL_MAX_LOSS     = 5;    // максимум -5 см
+static const bool PENCIL_ONCE_PER_DAY = true; // false — можна крутити без обмежень
+
+struct Pencil {
+    long long id; int cm; std::string lastDate;
+    Pencil() : id(0), cm(0) {}
+};
+
+static std::vector<Pencil> loadPencils(const std::string& path) {
+    std::vector<Pencil> v;
+    std::ifstream f(path.c_str());
+    std::string line;
+    while (std::getline(f, line)) {
+        line = trim(line);
+        if (line.empty()) continue;
+        std::vector<std::string> p = splitBar(line, 3);
+        if (p.size() < 2) continue;
+        Pencil x;
+        x.id = std::strtoll(p[0].c_str(), nullptr, 10);
+        x.cm = std::atoi(p[1].c_str());
+        x.lastDate = p.size() > 2 ? p[2] : "";
+        v.push_back(x);
+    }
+    return v;
+}
+
+static bool savePencils(const std::string& path, const std::vector<Pencil>& v) {
+    std::ofstream f(path.c_str(), std::ios::trunc);
+    if (!f.is_open()) return false;
+    for (size_t i = 0; i < v.size(); ++i)
+        f << v[i].id << "|" << v[i].cm << "|" << v[i].lastDate << "\n";
+    f.flush();
+    return f.good();
+}
+
+static std::string rollPencil(const std::string& path, long long id, const std::string& name) {
+    std::vector<Pencil> v = loadPencils(path);
+    std::string today = dateStr(0);
+    size_t idx = v.size();
+    for (size_t i = 0; i < v.size(); ++i) if (v[i].id == id) { idx = i; break; }
+    if (idx == v.size()) { Pencil n; n.id = id; v.push_back(n); }
+    Pencil& p = v[idx];
+
+    if (PENCIL_ONCE_PER_DAY && p.lastDate == today)
+        return "✏️ " + name + ", сьогодні ти вже міряв олівець. Зараз він " +
+               std::to_string(p.cm) + " см. Приходь завтра!";
+
+    int before = p.cm;
+    p.cm = std::max(0, p.cm + randInt(-PENCIL_MAX_LOSS, PENCIL_MAX_GAIN));
+    int real = p.cm - before;
+    p.lastDate = today;
+    int now = p.cm;
+    if (!savePencils(path, v))
+        return "❌ Не вдалося зберегти олівець: немає доступу до сховища (перевір DATA_DIR / том).";
+
+    std::string head;
+    if (real > 0)      head = "📈 Олівець " + name + " виріс на +" + std::to_string(real) + " см!";
+    else if (real < 0) head = "📉 Олівець " + name + " зменшився на " + std::to_string(-real) + " см...";
+    else               head = "😐 Олівець " + name + " не змінився.";
+    return "✏️ " + head + "\nТепер він: " + std::to_string(now) + " см";
+}
+
+static std::string buildPencilTop(const std::string& path, const std::vector<Member>& members) {
+    std::vector<Pencil> v = loadPencils(path);
+    if (v.empty()) return "✏️ Ще ніхто не міряв олівець.\nНапиши: Збільшити олівець";
+    std::vector<std::pair<int, long long> > order;
+    for (size_t i = 0; i < v.size(); ++i) order.push_back(std::make_pair(-v[i].cm, v[i].id));
+    std::sort(order.begin(), order.end());
+    static const char* medals[3] = {"🥇", "🥈", "🥉"};
+    std::string s = "✏️ Рейтинг олівців\n\n";
+    for (size_t i = 0; i < order.size(); ++i) {
+        s += (i < 3 ? std::string(medals[i]) : std::to_string(i + 1) + ".") + " " +
+             nameOf(members, order[i].second) + " — " + std::to_string(-order[i].first) + " см\n";
+    }
+    return s;
+}
+
 // ======================= main =======================
 int main() {
 #ifdef _WIN32
@@ -844,9 +1054,10 @@ int main() {
 
     long long offset = 0;
     int lastSentDay = -1;
+    int lastGreetDay = -1;
 
     while (true) {
-        // --- Щоденна розсилка ---
+        // --- Щоденна розсилка погоди (07:00) ---
         time_t now = time(nullptr);
         tm ltm = *localtime(&now);
         if (ltm.tm_hour == DAILY_HOUR && lastSentDay != ltm.tm_mday) {
@@ -858,6 +1069,19 @@ int main() {
             } else if (activeChatForCron != 0) {
                 lastSentDay = ltm.tm_mday;
                 sendMessage(token, activeChatForCron, buildWeather(0));
+            }
+        }
+
+        // --- Ранкове привітання (07:30) ---
+        if (ltm.tm_hour == GREET_HOUR && ltm.tm_min >= GREET_MIN && lastGreetDay != ltm.tm_mday) {
+            if (!allowedChats.empty()) {
+                lastGreetDay = ltm.tm_mday;
+                std::string g = buildMorningGreeting();
+                for (std::set<long long>::iterator it = allowedChats.begin(); it != allowedChats.end(); ++it)
+                    sendMessage(token, *it, g);
+            } else if (activeChatForCron != 0) {
+                lastGreetDay = ltm.tm_mday;
+                sendMessage(token, activeChatForCron, buildMorningGreeting());
             }
         }
 
@@ -937,7 +1161,31 @@ int main() {
             const bool isDelVerb = (w0 == "видалити" || w0 == "видали" || w0 == "видалить" || w0 == "стерти");
             const bool secondIsDeadline = pm.low.size() > 1 && startsWith(pm.low[1], "дедл");
 
-            if (isRateVerb) {
+            // --- Олівець ---
+            const bool isPencilRoll = (w0 == "олівець") ||
+                (w0 == "збільшити" && pm.low.size() > 1 && startsWith(pm.low[1], "олів"));
+            const bool isPencilTop = (w0 == "олівці") ||
+                ((w0 == "рейтинг" || w0 == "топ") && pm.low.size() > 1 && startsWith(pm.low[1], "олів"));
+            const std::string pencilPath = dataPath(dataDir, "pencils_" + std::to_string(chatId) + ".txt");
+
+            if (isPencilRoll) {
+                if (!hasSender) {
+                    sendMessage(token, chatId, "⚠️ Не можу визначити, хто ти.");
+                } else {
+                    std::string pn = sender.name.empty() ? sender.username : sender.name;
+                    sendMessage(token, chatId, rollPencil(pencilPath, sender.id, pn));
+                }
+            }
+            else if (isPencilTop) {
+                sendMessage(token, chatId, buildPencilTop(pencilPath, loadMembers(membersPath)));
+            }
+            else if (w0 == "передбачення" || w0 == "передбач") {
+                sendMessage(token, chatId, buildPrediction());
+            }
+            else if (w0 == "заряд" || w0 == "заряди") {
+                sendMessage(token, chatId, buildCharge());
+            }
+            else if (isRateVerb) {
                 // "оцінити 4 коментар" (reply) або "оцінити @нік 5 коментар"
                 std::vector<Member> members = loadMembers(membersPath);
                 Member target;
@@ -1027,6 +1275,10 @@ int main() {
                     "🏆 Рейтинг — статистика й шкала;\n"
                     "📈 Мої оцінки — твоя статистика;\n"
                     "📊 Шкала — пояснення оцінок;\n"
+                    "✏️ Збільшити олівець — крутнути свій олівець (від -5 до +10 см);\n"
+                    "🏅 Олівці — рейтинг олівців;\n"
+                    "🔮 Передбачення — передбачення дня (підбадьорливе або з іронією);\n"
+                    "⚡️ Заряд — порція мотивації;\n"
                     "🌅 Добрий ранок — привітатися з ботом;\n"
                     "ℹ️ Старт — показати цей список команд.");
             }
@@ -1034,7 +1286,7 @@ int main() {
                 sendMessage(token, chatId, formatDeadlines(loadDeadlines(dlPath)));
             }
             else if (w0 == "добрий" && pm.low.size() > 1 && pm.low[1] == "ранок") {
-                sendMessage(token, chatId, "☀️ Доброго ранку! Гарного та продуктивного дня! 😊");
+                sendMessage(token, chatId, "☀️ " + buildMorningGreeting());
             }
             else if (w0 == "дистанційка" || w0 == "дистанционка" || w0 == "зум" || w0 == "zoom") {
                 std::vector<std::string> links = splitLinks(zoomLink);

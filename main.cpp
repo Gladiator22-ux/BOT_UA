@@ -1,4 +1,4 @@
-// Бот «Живчик» — Івано-Франківськ, погода на сьогодні/завтра, дистанційка.
+// Бот «Живчик» — Івано-Франківськ, погода на сьогодні/завтра, дистанційка, дедлайни, оцінювання учасників.
 // Збірка: C++11 і вище (Code::Blocks: Settings -> Compiler -> "Have g++ follow C++11 ISO standard").
 // Потрібен curl у PATH (у Windows 10/11 він вбудований).
 //
@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 #include <set>
+#include <map>
 #include <algorithm>
 #include <thread>
 #include <chrono>
@@ -210,12 +211,12 @@ static bool hasWord(const ParsedMsg& p, const std::string& w) {
 // ======================= Дедлайни (окремий список для кожного чату) =======================
 static std::string deadlinesPath(const std::string& dataDir, long long chatId) {
     std::string name = "deadlines_" + std::to_string(chatId) + ".txt";
-    // Якщо dataDir задано, але туди не можна записати, краще писати в поточну папку
-    return name; 
+    return dataDir.empty() ? name : dataDir + "/" + name;
 }
+
 static std::vector<std::string> loadDeadlines(const std::string& path) {
     std::vector<std::string> v;
-    std::ifstream f(path);
+    std::ifstream f(path.c_str());
     std::string line;
     while (std::getline(f, line)) {
         line = trim(line);
@@ -225,7 +226,7 @@ static std::vector<std::string> loadDeadlines(const std::string& path) {
 }
 
 static void saveDeadlines(const std::string& path, const std::vector<std::string>& v) {
-    std::ofstream f(path, std::ios::trunc);
+    std::ofstream f(path.c_str(), std::ios::trunc);
     for (size_t i = 0; i < v.size(); ++i) f << v[i] << "\n";
 }
 
@@ -233,6 +234,214 @@ static std::string formatDeadlines(const std::vector<std::string>& v) {
     if (v.empty()) return "📭 Дедлайнів поки немає.\nЩоб додати: увести дедлайн <текст>";
     std::string s = "📌 Список дедлайнів:\n\n";
     for (size_t i = 0; i < v.size(); ++i) s += std::to_string(i + 1) + ". " + v[i] + "\n";
+    return s;
+}
+
+// ======================= Оцінювання учасників =======================
+struct Member { long long id; std::string username, name; Member() : id(0) {} };
+struct Rating { std::string date; long long rater, target; int score; std::string comment;
+                Rating() : rater(0), target(0), score(0) {} };
+
+static const char* SCALE_TEXT =
+    "📊 Шкала оцінювання:\n"
+    "5 ⭐⭐⭐⭐⭐ — відмінно, зроблено більше за очікуване\n"
+    "4 ⭐⭐⭐⭐ — добре, усе зроблено\n"
+    "3 ⭐⭐⭐ — нормально, зроблено частково\n"
+    "2 ⭐⭐ — слабко, зроблено мало\n"
+    "1 ⭐ — майже нічого не зроблено";
+
+static std::string dataPath(const std::string& dir, const std::string& name) {
+    return dir.empty() ? name : dir + "/" + name;
+}
+
+static std::vector<std::string> splitBar(const std::string& s, size_t maxParts) {
+    std::vector<std::string> v;
+    size_t start = 0;
+    while (v.size() + 1 < maxParts) {
+        size_t p = s.find('|', start);
+        if (p == std::string::npos) break;
+        v.push_back(s.substr(start, p - start));
+        start = p + 1;
+    }
+    v.push_back(s.substr(start));
+    return v;
+}
+
+static std::string cleanField(std::string s) {
+    for (size_t i = 0; i < s.size(); ++i)
+        if (s[i] == '|' || s[i] == '\n' || s[i] == '\r') s[i] = ' ';
+    return trim(s);
+}
+
+static std::string dateStr(int daysAgo) {
+    time_t t = time(nullptr) - (time_t)daysAgo * 86400;
+    tm lt = *localtime(&t);
+    char b[16];
+    strftime(b, sizeof(b), "%Y-%m-%d", &lt);
+    return b;
+}
+
+static std::vector<Member> loadMembers(const std::string& path) {
+    std::vector<Member> v;
+    std::ifstream f(path.c_str());
+    std::string line;
+    while (std::getline(f, line)) {
+        line = trim(line);
+        if (line.empty()) continue;
+        std::vector<std::string> p = splitBar(line, 3);
+        if (p.size() < 3) continue;
+        Member m;
+        m.id = std::strtoll(p[0].c_str(), nullptr, 10);
+        m.username = p[1];
+        m.name = p[2];
+        v.push_back(m);
+    }
+    return v;
+}
+
+static void saveMembers(const std::string& path, const std::vector<Member>& v) {
+    std::ofstream f(path.c_str(), std::ios::trunc);
+    for (size_t i = 0; i < v.size(); ++i)
+        f << v[i].id << "|" << cleanField(v[i].username) << "|" << cleanField(v[i].name) << "\n";
+}
+
+static void touchMember(const std::string& path, const Member& m) {
+    std::vector<Member> v = loadMembers(path);
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i].id == m.id) {
+            if (v[i].username != m.username || v[i].name != m.name) {
+                v[i].username = m.username;
+                v[i].name = m.name;
+                saveMembers(path, v);
+            }
+            return;
+        }
+    }
+    v.push_back(m);
+    saveMembers(path, v);
+}
+
+static const Member* findMember(const std::vector<Member>& v, const std::string& tokenLow) {
+    for (size_t i = 0; i < v.size(); ++i)
+        if (toLowerUa(v[i].username) == tokenLow || toLowerUa(v[i].name) == tokenLow) return &v[i];
+    return nullptr;
+}
+
+static std::string nameOf(const std::vector<Member>& v, long long id) {
+    for (size_t i = 0; i < v.size(); ++i)
+        if (v[i].id == id) return v[i].name.empty() ? v[i].username : v[i].name;
+    return "учасник " + std::to_string(id);
+}
+
+static std::vector<Rating> loadRatings(const std::string& path) {
+    std::vector<Rating> v;
+    std::ifstream f(path.c_str());
+    std::string line;
+    while (std::getline(f, line)) {
+        line = trim(line);
+        if (line.empty()) continue;
+        std::vector<std::string> p = splitBar(line, 5);
+        if (p.size() < 4) continue;
+        Rating r;
+        r.date = p[0];
+        r.rater = std::strtoll(p[1].c_str(), nullptr, 10);
+        r.target = std::strtoll(p[2].c_str(), nullptr, 10);
+        r.score = std::atoi(p[3].c_str());
+        r.comment = p.size() > 4 ? p[4] : "";
+        v.push_back(r);
+    }
+    return v;
+}
+
+static void saveRatings(const std::string& path, const std::vector<Rating>& v) {
+    std::ofstream f(path.c_str(), std::ios::trunc);
+    for (size_t i = 0; i < v.size(); ++i)
+        f << v[i].date << "|" << v[i].rater << "|" << v[i].target << "|" << v[i].score << "|"
+          << cleanField(v[i].comment) << "\n";
+}
+
+// true — якщо це перезапис сьогоднішньої оцінки
+static bool addRating(const std::string& path, long long rater, long long target, int score, const std::string& comment) {
+    std::vector<Rating> v = loadRatings(path);
+    std::string today = dateStr(0);
+    bool updated = false;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i].date == today && v[i].rater == rater && v[i].target == target) {
+            v[i].score = score;
+            v[i].comment = comment;
+            updated = true;
+        }
+    }
+    if (!updated) {
+        Rating r;
+        r.date = today; r.rater = rater; r.target = target; r.score = score; r.comment = comment;
+        v.push_back(r);
+    }
+    saveRatings(path, v);
+    return updated;
+}
+
+struct Stat { int cnt[6]; int n, sum, n7, sum7; };
+
+static std::string starsLine(const Stat& s) {
+    std::string o;
+    for (int k = 5; k >= 1; --k) o += std::to_string(k) + "★×" + std::to_string(s.cnt[k]) + "  ";
+    return o;
+}
+
+static std::map<long long, Stat> computeStats(const std::vector<Rating>& rs) {
+    std::map<long long, Stat> m;
+    std::string from7 = dateStr(6);
+    for (size_t i = 0; i < rs.size(); ++i) {
+        if (rs[i].score < 1 || rs[i].score > 5) continue;
+        std::map<long long, Stat>::iterator it = m.find(rs[i].target);
+        if (it == m.end()) {
+            Stat z = Stat();
+            it = m.insert(std::make_pair(rs[i].target, z)).first;
+        }
+        Stat& s = it->second;
+        s.cnt[rs[i].score]++; s.n++; s.sum += rs[i].score;
+        if (rs[i].date >= from7) { s.n7++; s.sum7 += rs[i].score; }
+    }
+    return m;
+}
+
+static std::string buildRatingTable(const std::vector<Member>& members, const std::vector<Rating>& rs) {
+    std::map<long long, Stat> st = computeStats(rs);
+    std::vector<std::pair<double, long long> > order;
+    for (std::map<long long, Stat>::iterator it = st.begin(); it != st.end(); ++it)
+        order.push_back(std::make_pair(-(double)it->second.sum / it->second.n, it->first));
+    std::sort(order.begin(), order.end());
+
+    std::string s = "🏆 Рейтинг учасників\n\n";
+    if (order.empty()) return s + "Поки немає жодної оцінки.\nОцінити: відповідай на повідомлення словами «оцінити 4 коментар»\n\n" + SCALE_TEXT;
+
+    for (size_t i = 0; i < order.size(); ++i) {
+        const Stat& x = st[order[i].second];
+        s += std::to_string(i + 1) + ". " + nameOf(members, order[i].second) + " — ⭐ " +
+             fmt((double)x.sum / x.n, 2) + " (оцінок: " + std::to_string(x.n) + ")";
+        if (x.n7 > 0) s += ", за 7 днів: " + fmt((double)x.sum7 / x.n7, 2);
+        s += "\n   " + starsLine(x) + "\n";
+    }
+    return s + "\n" + SCALE_TEXT;
+}
+
+static std::string buildMyStats(const std::vector<Rating>& rs, long long me, const std::string& myName) {
+    std::map<long long, Stat> st = computeStats(rs);
+    if (st.find(me) == st.end()) return "📭 " + myName + ", тебе ще ніхто не оцінив.";
+    const Stat& x = st[me];
+    std::string s = "📈 Статистика: " + myName + "\n\nСередня: ⭐ " + fmt((double)x.sum / x.n, 2) +
+                    " (оцінок: " + std::to_string(x.n) + ")\n";
+    if (x.n7 > 0) s += "За 7 днів: " + fmt((double)x.sum7 / x.n7, 2) + "\n";
+    s += starsLine(x) + "\n\nОстанні коментарі:\n";
+    int shown = 0;
+    for (size_t i = rs.size(); i-- > 0 && shown < 5; ) {
+        if (rs[i].target == me && !rs[i].comment.empty()) {
+            s += "• " + rs[i].date + " — " + std::to_string(rs[i].score) + "/5: " + rs[i].comment + "\n";
+            ++shown;
+        }
+    }
+    if (shown == 0) s += "(коментарів немає)\n";
     return s;
 }
 
@@ -286,6 +495,23 @@ static std::string readJsonString(const std::string& j, size_t p) {
         }
     }
     return out;
+}
+
+// Дістає "from":{"id":..,"first_name":..,"username":..} починаючи з позиції pos
+static bool parseUserAt(const std::string& chunk, size_t pos, Member& m) {
+    const std::string pat = "\"from\":{\"id\":";
+    size_t p = chunk.find(pat, pos);
+    if (p == std::string::npos) return false;
+    size_t end = chunk.find('}', p);
+    if (end == std::string::npos) return false;
+    std::string sub = chunk.substr(p, end - p);
+    if (contains(sub, "\"is_bot\":true")) return false;
+    m.id = std::strtoll(sub.c_str() + pat.size(), nullptr, 10);
+    size_t f = sub.find("\"first_name\":\"");
+    m.name = (f != std::string::npos) ? readJsonString(sub, f + 13) : "";
+    size_t u = sub.find("\"username\":\"");
+    m.username = (u != std::string::npos) ? readJsonString(sub, u + 11) : "";
+    return m.id != 0;
 }
 
 // Позиція значення після  "key":  (або npos)
@@ -551,7 +777,7 @@ int main() {
         }
     }
 
-    // DATA_DIR — папка постійного тому (на Northflank, напр. /data), щоб chat_id не губився після рестарту
+    // DATA_DIR — папка постійного тому (на Northflank, напр. /data), щоб дані не губилися після рестарту
     std::string dataDir = getEnv("DATA_DIR");
     std::string activeChatFile = dataDir.empty() ? "active_chat.txt" : dataDir + "/active_chat.txt";
 
@@ -668,19 +894,74 @@ int main() {
                 writeTextFile(activeChatFile, std::to_string(chatId));
             }
 
-          std::cout << "📩 Отримано: " << msgText << std::endl;
+            std::cout << "📩 Отримано: " << msgText << std::endl;
             ParsedMsg pm = parseMsg(msgText);
             if (pm.low.empty()) continue;
             const std::string& w0 = pm.low[0];
             const std::string& cleanText = pm.clean;
             const std::string dlPath = deadlinesPath(dataDir, chatId);
 
+            // --- Учасники й оцінки цього чату ---
+            const std::string membersPath = dataPath(dataDir, "members_" + std::to_string(chatId) + ".txt");
+            const std::string ratingsPath = dataPath(dataDir, "ratings_" + std::to_string(chatId) + ".txt");
+            Member sender;
+            const bool hasSender = parseUserAt(chunk, msgPos, sender);
+            if (hasSender) touchMember(membersPath, sender);
+            const bool isRateVerb = (w0 == "оцінити" || w0 == "оцінка" || w0 == "оцінь" || w0 == "оцени" || w0 == "оценить");
+
             const bool isAddVerb = (w0 == "увести" || w0 == "ввести" || w0 == "уввести" || w0 == "додати" ||
                                     w0 == "додай" || w0 == "запиши" || w0 == "записати" || w0 == "внести");
             const bool isDelVerb = (w0 == "видалити" || w0 == "видали" || w0 == "видалить" || w0 == "стерти");
             const bool secondIsDeadline = pm.low.size() > 1 && startsWith(pm.low[1], "дедл");
 
-            if (isAddVerb && secondIsDeadline) {
+            if (isRateVerb) {
+                // "оцінити 4 коментар" (reply) або "оцінити @нік 5 коментар"
+                std::vector<Member> members = loadMembers(membersPath);
+                Member target;
+                bool haveTarget = false;
+                size_t si = 2;
+                Member replied;
+                size_t rp = chunk.find("\"reply_to_message\":{", msgPos);
+                if (rp != std::string::npos && parseUserAt(chunk, rp, replied)) {
+                    target = replied; haveTarget = true; si = 1;
+                } else if (pm.low.size() > 1) {
+                    const Member* f = findMember(members, pm.low[1]);
+                    if (f) { target = *f; haveTarget = true; }
+                }
+                int score = 0;
+                if (pm.low.size() > si && pm.low[si].size() == 1 && pm.low[si][0] >= '1' && pm.low[si][0] <= '5')
+                    score = pm.low[si][0] - '0';
+
+                if (!hasSender) {
+                    sendMessage(token, chatId, "⚠️ Не можу визначити, хто ти.");
+                } else if (!haveTarget || score == 0) {
+                    sendMessage(token, chatId,
+                        "✍️ Як оцінити:\n• відповідай на повідомлення людини: оцінити 4 коментар\n"
+                        "• або: оцінити @нік 5 коментар\n(оцінка від 1 до 5; людина має хоч раз написати в чаті)\n\n" + std::string(SCALE_TEXT));
+                } else if (target.id == sender.id) {
+                    sendMessage(token, chatId, "🙂 Себе оцінювати не можна.");
+                } else {
+                    std::string comment;
+                    for (size_t i = si + 1; i < pm.orig.size(); ++i) { if (!comment.empty()) comment += ' '; comment += pm.orig[i]; }
+                    touchMember(membersPath, target);
+                    bool upd = addRating(ratingsPath, sender.id, target.id, score, comment);
+                    std::string tn = target.name.empty() ? target.username : target.name;
+                    sendMessage(token, chatId, std::string(upd ? "🔄 Оцінку оновлено: " : "✅ Оцінку записано: ") +
+                                tn + " — " + std::to_string(score) + "/5" + (comment.empty() ? "" : "\n💬 " + comment));
+                }
+            }
+            else if (w0 == "рейтинг" || w0 == "статистика") {
+                sendMessage(token, chatId, buildRatingTable(loadMembers(membersPath), loadRatings(ratingsPath)));
+            }
+            else if (w0 == "шкала") {
+                sendMessage(token, chatId, SCALE_TEXT);
+            }
+            else if (w0 == "мої" && pm.low.size() > 1 && startsWith(pm.low[1], "оцін")) {
+                sendMessage(token, chatId, hasSender
+                    ? buildMyStats(loadRatings(ratingsPath), sender.id, sender.name)
+                    : "⚠️ Не можу визначити, хто ти.");
+            }
+            else if (isAddVerb && secondIsDeadline) {
                 // "Увести дедлайн Здати лабу до 05.10"
                 std::string body;
                 for (size_t i = 2; i < pm.orig.size(); ++i) { if (!body.empty()) body += ' '; body += pm.orig[i]; }
@@ -715,6 +996,10 @@ int main() {
                     "📝 увести дедлайн <текст> — записати дедлайн;\n"
                     "📌 дедлайн — показати список дедлайнів (1, 2, 3…);\n"
                     "🗑 видалити дедлайн <номер> — прибрати дедлайн зі списку;\n"
+                    "⭐ оцінити <1-5> [коментар] — (reply на повідомлення) оцінити учасника;\n"
+                    "🏆 рейтинг — статистика й шкала;\n"
+                    "📈 мої оцінки — твоя статистика;\n"
+                    "📊 шкала — пояснення оцінок;\n"
                     "🌅 добрий ранок — привітатися з ботом;\n"
                     "ℹ️ старт — показати цей список команд.");
             }

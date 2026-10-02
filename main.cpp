@@ -1014,7 +1014,34 @@ static long long fileSize(const std::string& path) {
     return (long long)f.tellg();
 }
 
-static bool downloadVideo(const std::string& url, const std::string& outFile, const std::string& cookies) {
+static std::string runAndRead(const std::string& cmd) {
+    std::string f = tmpName("run_");
+    system((cmd + " > " + f + " 2>&1").c_str());
+    std::string r = readTextFile(f);
+    remove(f.c_str());
+    return r;
+}
+
+static std::string firstLine(const std::string& s) {
+    std::string t = trim(s);
+    size_t p = t.find('\n');
+    return trim(p == std::string::npos ? t : t.substr(0, p));
+}
+
+static std::string lastLine(const std::string& s) {
+    std::string t = trim(s);
+    size_t p = t.rfind('\n');
+    return trim(p == std::string::npos ? t : t.substr(p + 1));
+}
+
+static std::string shortText(const std::string& s, size_t n) {
+    return s.size() <= n ? s : s.substr(0, n) + "…";
+}
+
+// err — остання рядок помилки від yt-dlp (для діагностики)
+static bool downloadVideo(const std::string& url, const std::string& outFile,
+                          const std::string& cookies, std::string& err) {
+    std::string errFile = tmpName("err_");
     std::string cmd;
 #ifndef _WIN32
     cmd = "timeout 180 ";
@@ -1024,12 +1051,21 @@ static bool downloadVideo(const std::string& url, const std::string& outFile, co
     if (!cookies.empty()) cmd += "--cookies \"" + cookies + "\" ";
     cmd += "\"" + url + "\"";
 #ifdef _WIN32
-    cmd += " > NUL";
+    cmd += " > NUL 2> " + errFile;
 #else
-    cmd += " > /dev/null";
+    cmd += " > /dev/null 2> " + errFile;
 #endif
     int code = system(cmd.c_str());
-    return code == 0 && fileSize(outFile) > 0;
+    std::string errText = readTextFile(errFile);
+    remove(errFile.c_str());
+    long long sz = fileSize(outFile);
+    bool ok = (code == 0 && sz > 0);
+    if (!ok) {
+        std::cerr << "❌ yt-dlp: код " << code << ", розмір файлу " << sz << ", помилка:\n" << errText << std::endl;
+        err = lastLine(errText);
+        if (err.empty()) err = "yt-dlp завершився з кодом " + std::to_string(code);
+    }
+    return ok;
 }
 
 static bool sendVideo(const std::string& token, long long chatId, const std::string& file, const std::string& caption) {
@@ -1058,7 +1094,8 @@ static void processVideoLink(const std::string& token, long long chatId, long lo
 
     std::string file = tmpName("vid_") + ".mp4";
     std::cout << "🎬 Качаю " << source << ": " << url << std::endl;
-    bool got = downloadVideo(url, file, source == "Instagram" ? cookies : "");
+    std::string dlErr;
+    bool got = downloadVideo(url, file, source == "Instagram" ? cookies : "", dlErr);
 
     if (got) {
         std::string cap = "🎬 " + source + (who.empty() ? "" : " • від " + who);
@@ -1071,8 +1108,7 @@ static void processVideoLink(const std::string& token, long long chatId, long lo
         }
     } else {
         sendMessage(token, chatId,
-            "⚠️ Не вдалося завантажити відео (воно приватне, більше 49 МБ або " + source +
-            " вимагає авторизації).");
+            "⚠️ Не вдалося завантажити відео з " + source + ".\nПричина: " + shortText(dlErr, 300));
     }
     remove(file.c_str());
     remove((file + ".part").c_str());
@@ -1158,6 +1194,8 @@ int main() {
     std::cout << "🔧 TG_BOT_TOKEN: " << (getenv("TG_BOT_TOKEN") ? "заданий" : "НЕ заданий (беру token.txt)")
               << ", довжина токена: " << token.size() << std::endl;
     std::cout << "🔧 ZOOM_LINK: " << (zoomLink.empty() ? "порожній" : "заданий") << std::endl;
+    std::cout << "🔧 yt-dlp: " << shortText(firstLine(runAndRead("yt-dlp --version")), 200) << std::endl;
+    std::cout << "🔧 ffmpeg: " << shortText(firstLine(runAndRead("ffmpeg -version")), 200) << std::endl;
     std::cout << "🔧 IG_COOKIES: " << (igCookies.empty() ? "не заданий" : igCookies)
               << ", видаляти оригінал посилання: " << (deleteOriginal ? "так" : "ні") << std::endl;
     std::cout << "🔧 Дозволені чати (" << allowedChats.size() << "):";
@@ -1329,6 +1367,14 @@ int main() {
             }
             else if (isPencilTop) {
                 sendMessage(token, chatId, buildPencilTop(pencilPath, loadMembers(membersPath)));
+            }
+            else if (w0 == "відеотест") {
+                sendMessage(token, chatId,
+                    "🛠 Діагностика відео:\n"
+                    "yt-dlp: " + shortText(firstLine(runAndRead("yt-dlp --version")), 200) + "\n"
+                    "ffmpeg: " + shortText(firstLine(runAndRead("ffmpeg -version")), 200) + "\n"
+                    "IG_COOKIES: " + (igCookies.empty() ? "не заданий" : igCookies) + "\n"
+                    "Видаляти оригінал: " + (deleteOriginal ? "так" : "ні"));
             }
             else if (w0 == "передбачення" || w0 == "передбач") {
                 sendMessage(token, chatId, buildPrediction());

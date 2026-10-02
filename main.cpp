@@ -1,10 +1,13 @@
 // Бот «Живчик» — Івано-Франківськ, погода на сьогодні/завтра, дистанційка, дедлайни, оцінювання учасників,
-// ранкові привітання, олівець, передбачення, заряд.
+// ранкові привітання, олівець, передбачення, заряд, відео з TikTok/Instagram.
 // Збірка: C++11 і вище (Code::Blocks: Settings -> Compiler -> "Have g++ follow C++11 ISO standard").
 // Потрібен curl у PATH (у Windows 10/11 він вбудований).
 //
 // У хмарі (Docker / Northflank) налаштування беруться зі змінних середовища:
 //   TG_BOT_TOKEN, ZOOM_LINK, ALLOWED_CHATS (через кому), DATA_DIR (папка тому), TZ
+//   Для відео: потрібні yt-dlp і ffmpeg у PATH.
+//   IG_COOKIES (необов'язково) — шлях до cookies.txt для Instagram,
+//   VIDEO_DELETE_ORIGINAL=1 — видаляти повідомлення з посиланням (бот має бути адміном групи)
 //
 // Налаштування (файли поруч з exe, УСІ в кодуванні UTF-8):
 //   token.txt           — токен бота (або змінна середовища TG_BOT_TOKEN)
@@ -947,6 +950,134 @@ static std::string buildPencilTop(const std::string& path, const std::vector<Mem
     return s;
 }
 
+// ======================= Відео з TikTok / Instagram =======================
+// Хост із URL (порожній рядок, якщо URL підозрілий: userinfo "@" або порт)
+static std::string getHost(const std::string& url) {
+    size_t p = url.find("://");
+    if (p == std::string::npos) return "";
+    p += 3;
+    size_t e = url.find_first_of("/?#", p);
+    std::string h = (e == std::string::npos) ? url.substr(p) : url.substr(p, e - p);
+    if (h.find('@') != std::string::npos || h.find(':') != std::string::npos) return "";
+    return toLowerUa(h);
+}
+
+// host == domain або є його піддоменом (www.tiktok.com, vm.tiktok.com)
+static bool hostIs(const std::string& h, const std::string& d) {
+    if (h == d) return true;
+    return h.size() > d.size() &&
+           h.compare(h.size() - d.size(), d.size(), d) == 0 &&
+           h[h.size() - d.size() - 1] == '.';
+}
+
+// URL потрапляє в командний рядок, тому пропускаємо лише безпечні символи
+static bool safeUrlChars(const std::string& u) {
+    static const std::string extra = "-._~:/?=&+@,#";
+    for (size_t i = 0; i < u.size(); ++i) {
+        unsigned char c = (unsigned char)u[i];
+        if (!(std::isalnum(c) || extra.find((char)c) != std::string::npos)) return false;
+    }
+    return true;
+}
+
+// Шукає в тексті перше посилання на відео TikTok / Instagram. source = "TikTok" або "Instagram".
+static std::string extractVideoUrl(const std::string& text, std::string& source) {
+    std::string cur;
+    for (size_t i = 0; i <= text.size(); ++i) {
+        if (i == text.size() || std::isspace((unsigned char)text[i])) {
+            // прибираємо розділові знаки в кінці: "https://...)." -> "https://..."
+            while (!cur.empty() && std::string(".,;:!?)>]}'").find(cur[cur.size() - 1]) != std::string::npos)
+                cur.erase(cur.size() - 1);
+            while (!cur.empty() && std::string("(<[{'\"").find(cur[0]) != std::string::npos) cur.erase(0, 1);
+            if (startsWith(cur, "http://") || startsWith(cur, "https://")) {
+                if (cur.size() < 400 && safeUrlChars(cur)) {
+                    std::string host = getHost(cur);
+                    if (!host.empty()) {
+                        if (hostIs(host, "tiktok.com")) { source = "TikTok"; return cur; }
+                        if (hostIs(host, "instagram.com") &&
+                            (contains(cur, "/reel/") || contains(cur, "/reels/") ||
+                             contains(cur, "/p/") || contains(cur, "/tv/"))) {
+                            source = "Instagram"; return cur;
+                        }
+                    }
+                }
+            }
+            cur.clear();
+        } else cur += text[i];
+    }
+    return "";
+}
+
+static long long fileSize(const std::string& path) {
+    std::ifstream f(path.c_str(), std::ios::binary | std::ios::ate);
+    if (!f.is_open()) return -1;
+    return (long long)f.tellg();
+}
+
+static bool downloadVideo(const std::string& url, const std::string& outFile, const std::string& cookies) {
+    std::string cmd;
+#ifndef _WIN32
+    cmd = "timeout 180 ";
+#endif
+    cmd += "yt-dlp --no-playlist --socket-timeout 20 --max-filesize 49M --merge-output-format mp4 "
+           "-f \"b[ext=mp4]/b\" -o \"" + outFile + "\" ";
+    if (!cookies.empty()) cmd += "--cookies \"" + cookies + "\" ";
+    cmd += "\"" + url + "\"";
+#ifdef _WIN32
+    cmd += " > NUL";
+#else
+    cmd += " > /dev/null";
+#endif
+    int code = system(cmd.c_str());
+    return code == 0 && fileSize(outFile) > 0;
+}
+
+static bool sendVideo(const std::string& token, long long chatId, const std::string& file, const std::string& caption) {
+    std::string capFile = tmpName("cap_");
+    std::string resFile = tmpName("res_");
+    writeTextFile(capFile, caption);
+    std::string cmd = "curl -s --max-time 180 -X POST \"https://api.telegram.org/bot" + token +
+                      "/sendVideo\" -F \"chat_id=" + std::to_string(chatId) +
+                      "\" -F \"supports_streaming=true\" -F \"video=@" + file +
+                      "\" -F \"caption=<" + capFile + "\" > " + resFile;
+    system(cmd.c_str());
+    std::string res = readTextFile(resFile);
+    remove(capFile.c_str());
+    remove(resFile.c_str());
+    bool ok = contains(res, "\"ok\":true");
+    if (!ok) std::cerr << "⚠️ Не вдалося надіслати відео: " << res << std::endl;
+    return ok;
+}
+
+static void processVideoLink(const std::string& token, long long chatId, long long msgId,
+                             const std::string& url, const std::string& source, const std::string& who,
+                             const std::string& cookies, bool deleteOriginal) {
+    // показуємо в чаті "надсилає відео…"
+    execCurl("https://api.telegram.org/bot" + token + "/sendChatAction?chat_id=" +
+             std::to_string(chatId) + "&action=upload_video", 10);
+
+    std::string file = tmpName("vid_") + ".mp4";
+    std::cout << "🎬 Качаю " << source << ": " << url << std::endl;
+    bool got = downloadVideo(url, file, source == "Instagram" ? cookies : "");
+
+    if (got) {
+        std::string cap = "🎬 " + source + (who.empty() ? "" : " • від " + who);
+        if (sendVideo(token, chatId, file, cap)) {
+            if (deleteOriginal && msgId != 0)
+                execCurl("https://api.telegram.org/bot" + token + "/deleteMessage?chat_id=" +
+                         std::to_string(chatId) + "&message_id=" + std::to_string(msgId), 10);
+        } else {
+            sendMessage(token, chatId, "⚠️ Відео завантажено, але Telegram його не прийняв.");
+        }
+    } else {
+        sendMessage(token, chatId,
+            "⚠️ Не вдалося завантажити відео (воно приватне, більше 49 МБ або " + source +
+            " вимагає авторизації).");
+    }
+    remove(file.c_str());
+    remove((file + ".part").c_str());
+}
+
 // ======================= main =======================
 int main() {
 #ifdef _WIN32
@@ -966,6 +1097,10 @@ int main() {
 
     std::string zoomLink = getEnv("ZOOM_LINK");
     if (zoomLink.empty()) zoomLink = readTextFile("zoom.txt");
+
+    // Відео: cookies для Instagram (необов'язково) і видалення оригінального повідомлення з посиланням
+    const std::string igCookies = getEnv("IG_COOKIES");
+    const bool deleteOriginal = (getEnv("VIDEO_DELETE_ORIGINAL") == "1");
 
     std::set<long long> allowedChats;
     {
@@ -1023,6 +1158,8 @@ int main() {
     std::cout << "🔧 TG_BOT_TOKEN: " << (getenv("TG_BOT_TOKEN") ? "заданий" : "НЕ заданий (беру token.txt)")
               << ", довжина токена: " << token.size() << std::endl;
     std::cout << "🔧 ZOOM_LINK: " << (zoomLink.empty() ? "порожній" : "заданий") << std::endl;
+    std::cout << "🔧 IG_COOKIES: " << (igCookies.empty() ? "не заданий" : igCookies)
+              << ", видаляти оригінал посилання: " << (deleteOriginal ? "так" : "ні") << std::endl;
     std::cout << "🔧 Дозволені чати (" << allowedChats.size() << "):";
     for (std::set<long long>::iterator it = allowedChats.begin(); it != allowedChats.end(); ++it)
         std::cout << " " << *it;
@@ -1141,6 +1278,21 @@ int main() {
             }
 
             std::cout << "📩 Отримано: " << msgText << std::endl;
+
+            // --- Посилання на відео TikTok / Instagram -> відео в чаті ---
+            {
+                std::string vSource;
+                std::string vUrl = extractVideoUrl(msgText, vSource);
+                if (!vUrl.empty()) {
+                    Member vs;
+                    std::string who;
+                    if (parseUserAt(chunk, msgPos, vs)) who = vs.name.empty() ? vs.username : vs.name;
+                    size_t mp = findKey(chunk, "message_id", msgPos);
+                    long long msgId = (mp != std::string::npos) ? std::strtoll(chunk.c_str() + mp, nullptr, 10) : 0;
+                    processVideoLink(token, chatId, msgId, vUrl, vSource, who, igCookies, deleteOriginal);
+                    continue;
+                }
+            }
             ParsedMsg pm = parseMsg(msgText);
             if (pm.low.empty()) continue;
             const std::string& w0 = pm.low[0];
@@ -1278,6 +1430,7 @@ int main() {
                     "🏅 Олівці — рейтинг олівців;\n"
                     "🔮 Передбачення — передбачення дня (підбадьорливе або з іронією);\n"
                     "⚡️ Заряд — порція мотивації;\n"
+                    "🎬 Кинь посилання на TikTok/Instagram — бот надішле саме відео;\n"
                     "🌅 Добрий ранок — привітатися з ботом;\n"
                     "ℹ️ Старт — показати цей список команд.");
             }

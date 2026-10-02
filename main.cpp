@@ -872,7 +872,6 @@ static std::string buildCharge() {
 // ======================= Олівець =======================
 static const int  PENCIL_MAX_GAIN     = 10;   // максимум +10 см
 static const int  PENCIL_MAX_LOSS     = 5;    // максимум -5 см
-static const bool PENCIL_ONCE_PER_DAY = true; // false — можна крутити без обмежень
 
 struct Pencil {
     long long id; int cm; std::string lastDate;
@@ -914,7 +913,7 @@ static std::string rollPencil(const std::string& path, long long id, const std::
     if (idx == v.size()) { Pencil n; n.id = id; v.push_back(n); }
     Pencil& p = v[idx];
 
-    if (PENCIL_ONCE_PER_DAY && p.lastDate == today)
+    if (p.lastDate == today) // змінити розмір можна лише раз на день
         return "✏️ " + name + ", сьогодні ти вже міряв олівець. Зараз він " +
                std::to_string(p.cm) + " см. Приходь завтра!";
 

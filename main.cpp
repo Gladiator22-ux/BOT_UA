@@ -373,28 +373,33 @@ static bool saveRatings(const std::string& path, const std::vector<Rating>& v) {
     return f.good();
 }
 
-// 0 — нова оцінка, 1 — перезапис сьогоднішньої, -1 — не вдалося зберегти
+// 0 — оцінку записано, 2 — сьогодні цю людину вже оцінювали, -1 — не вдалося зберегти
 static int addRating(const std::string& path, long long rater, long long target, int score, const std::string& comment) {
     std::vector<Rating> v = loadRatings(path);
     std::string today = dateStr(0);
-    bool updated = false;
-    for (size_t i = 0; i < v.size(); ++i) {
-        if (v[i].date == today && v[i].rater == rater && v[i].target == target) {
-            v[i].score = score;
-            v[i].comment = comment;
-            updated = true;
-        }
-    }
-    if (!updated) {
-        Rating r;
-        r.date = today; r.rater = rater; r.target = target; r.score = score; r.comment = comment;
-        v.push_back(r);
-    }
-    if (!saveRatings(path, v)) return -1;
-    return updated ? 1 : 0;
+    for (size_t i = 0; i < v.size(); ++i)
+        if (v[i].date == today && v[i].rater == rater && v[i].target == target) return 2;
+    Rating r;
+    r.date = today; r.rater = rater; r.target = target; r.score = score; r.comment = comment;
+    v.push_back(r);
+    return saveRatings(path, v) ? 0 : -1;
 }
 
-struct Stat { int cnt[6]; int n, sum, n7, sum7; };
+// Забирає лише СЬОГОДНІШНЮ оцінку (вчорашні лишаються). 1 — забрано, 0 — сьогодні оцінки не було, -1 — помилка
+static int removeRating(const std::string& path, long long rater, long long target) {
+    std::vector<Rating> v = loadRatings(path);
+    std::string today = dateStr(0);
+    std::vector<Rating> kept;
+    bool removed = false;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i].date == today && v[i].rater == rater && v[i].target == target) { removed = true; continue; }
+        kept.push_back(v[i]);
+    }
+    if (!removed) return 0;
+    return saveRatings(path, kept) ? 1 : -1;
+}
+
+struct Stat { int cnt[6]; int n, sum; };
 
 static std::string starsLine(const Stat& s) {
     std::string o;
@@ -402,11 +407,27 @@ static std::string starsLine(const Stat& s) {
     return o;
 }
 
+// Початок поточного місяця у форматі "YYYY-MM-" (дати оцінок зберігаються як "YYYY-MM-DD")
+static std::string monthPrefix() {
+    return dateStr(0).substr(0, 8);
+}
+
+static std::string monthTitle() {
+    static const char* names[12] = {"січень", "лютий", "березень", "квітень", "травень", "червень",
+                                    "липень", "серпень", "вересень", "жовтень", "листопад", "грудень"};
+    time_t t = time(nullptr);
+    tm lt = *localtime(&t);
+    return std::string(names[lt.tm_mon]) + " " + std::to_string(lt.tm_year + 1900);
+}
+
+// Статистика лише за поточний календарний місяць; у новому місяці рейтинг починається з нуля,
+// а старі оцінки лишаються у файлі.
 static std::map<long long, Stat> computeStats(const std::vector<Rating>& rs) {
     std::map<long long, Stat> m;
-    std::string from7 = dateStr(6);
+    const std::string mp = monthPrefix();
     for (size_t i = 0; i < rs.size(); ++i) {
         if (rs[i].score < 1 || rs[i].score > 5) continue;
+        if (!startsWith(rs[i].date, mp)) continue;
         std::map<long long, Stat>::iterator it = m.find(rs[i].target);
         if (it == m.end()) {
             Stat z = Stat();
@@ -414,7 +435,6 @@ static std::map<long long, Stat> computeStats(const std::vector<Rating>& rs) {
         }
         Stat& s = it->second;
         s.cnt[rs[i].score]++; s.n++; s.sum += rs[i].score;
-        if (rs[i].date >= from7) { s.n7++; s.sum7 += rs[i].score; }
     }
     return m;
 }
@@ -426,30 +446,28 @@ static std::string buildRatingTable(const std::vector<Member>& members, const st
         order.push_back(std::make_pair(-(double)it->second.sum / it->second.n, it->first));
     std::sort(order.begin(), order.end());
 
-    std::string s = "🏆 Рейтинг учасників\n\n";
-    if (order.empty()) return s + "Поки немає жодної оцінки.\nОцінити: відповідай на повідомлення словами «оцінити 4 коментар»\n\n" + SCALE_TEXT;
+    std::string s = "🏆 Рейтинг учасників — " + monthTitle() + "\n\n";
+    if (order.empty()) return s + "Цього місяця ще немає жодної оцінки.\nОцінити: відповідай на повідомлення словами «оцінити 4 коментар»";
 
     for (size_t i = 0; i < order.size(); ++i) {
         const Stat& x = st[order[i].second];
         s += std::to_string(i + 1) + ". " + nameOf(members, order[i].second) + " — ⭐ " +
              fmt((double)x.sum / x.n, 2) + " (оцінок: " + std::to_string(x.n) + ")";
-        if (x.n7 > 0) s += ", за 7 днів: " + fmt((double)x.sum7 / x.n7, 2);
         s += "\n   " + starsLine(x) + "\n";
     }
-    return s + "\n" + SCALE_TEXT;
+    return s;
 }
 
 static std::string buildMyStats(const std::vector<Rating>& rs, long long me, const std::string& myName) {
     std::map<long long, Stat> st = computeStats(rs);
-    if (st.find(me) == st.end()) return "📭 " + myName + ", тебе ще ніхто не оцінив.";
+    if (st.find(me) == st.end()) return "📭 " + myName + ", цього місяця тебе ще ніхто не оцінив.";
     const Stat& x = st[me];
-    std::string s = "📈 Статистика: " + myName + "\n\nСередня: ⭐ " + fmt((double)x.sum / x.n, 2) +
+    std::string s = "📈 Статистика: " + myName + " — " + monthTitle() + "\n\nСередня: ⭐ " + fmt((double)x.sum / x.n, 2) +
                     " (оцінок: " + std::to_string(x.n) + ")\n";
-    if (x.n7 > 0) s += "За 7 днів: " + fmt((double)x.sum7 / x.n7, 2) + "\n";
     s += starsLine(x) + "\n\nОстанні коментарі:\n";
     int shown = 0;
     for (size_t i = rs.size(); i-- > 0 && shown < 5; ) {
-        if (rs[i].target == me && !rs[i].comment.empty()) {
+        if (rs[i].target == me && !rs[i].comment.empty() && startsWith(rs[i].date, monthPrefix())) {
             s += "• " + rs[i].date + " — " + std::to_string(rs[i].score) + "/5: " + rs[i].comment + "\n";
             ++shown;
         }
@@ -1442,6 +1460,36 @@ int main() {
             else if (w0 == "заряд" || w0 == "заряди") {
                 sendMessage(token, chatId, buildCharge());
             }
+            else if ((w0 == "забрати" || w0 == "прибрати" || w0 == "зняти" || w0 == "скасувати" ||
+                      w0 == "видалити" || w0 == "видали") && pm.low.size() > 1 && startsWith(pm.low[1], "оцін")) {
+                // "забрати оцінку" (reply) або "забрати оцінку @нік"
+                std::vector<Member> members = loadMembers(membersPath);
+                Member target;
+                bool haveTarget = false;
+                Member replied;
+                size_t rp = chunk.find("\"reply_to_message\":{", msgPos);
+                if (rp != std::string::npos && parseUserAt(chunk, rp, replied)) {
+                    target = replied; haveTarget = true;
+                } else if (pm.low.size() > 2) {
+                    const Member* f = findMember(members, pm.low[2]);
+                    if (f) { target = *f; haveTarget = true; }
+                }
+                if (!hasSender) {
+                    sendMessage(token, chatId, "⚠️ Не можу визначити, хто ти.");
+                } else if (!haveTarget) {
+                    sendMessage(token, chatId, "✍️ Як забрати оцінку:\n• відповідай на повідомлення людини: забрати оцінку\n• або: забрати оцінку @нік\n(забирається лише сьогоднішня оцінка, вчорашні лишаються)");
+                } else {
+                    int res = removeRating(ratingsPath, sender.id, target.id);
+                    std::string tn = nameOf(members, target.id);
+                    if (!target.name.empty()) tn = target.name; else if (!target.username.empty()) tn = target.username;
+                    if (res < 0)
+                        sendMessage(token, chatId, "❌ Не вдалося зберегти зміни: немає доступу до сховища (перевір DATA_DIR / том).");
+                    else if (res == 0)
+                        sendMessage(token, chatId, "🤷 Сьогодні ти ще не оцінював(ла) " + tn + ", забирати нічого. Вчорашні оцінки не видаляються.");
+                    else
+                        sendMessage(token, chatId, "🗑 Сьогоднішню оцінку для " + tn + " забрано. Тепер можна поставити нову.");
+                }
+            }
             else if (isRateVerb) {
                 // "оцінити 4 коментар" (reply) або "оцінити @нік 5 коментар"
                 std::vector<Member> members = loadMembers(membersPath);
@@ -1476,8 +1524,11 @@ int main() {
                     std::string tn = target.name.empty() ? target.username : target.name;
                     if (res < 0) {
                         sendMessage(token, chatId, "❌ Не вдалося зберегти оцінку: немає доступу до сховища (перевір DATA_DIR / том).");
+                    } else if (res == 2) {
+                        sendMessage(token, chatId, "⛔ Сьогодні ти вже оцінив(ла) " + tn +
+                                    ". Додати оцінку можна раз на день.\nЩоб виправити — напиши «забрати оцінку» (reply або @нік) і постав нову.");
                     } else {
-                        sendMessage(token, chatId, std::string(res == 1 ? "🔄 Оцінку оновлено: " : "✅ Оцінку записано: ") +
+                        sendMessage(token, chatId, std::string("✅ Оцінку записано: ") +
                                     tn + " — " + std::to_string(score) + "/5" + (comment.empty() ? "" : "\n💬 " + comment));
                     }
                 }
@@ -1528,8 +1579,9 @@ int main() {
                     "📝 Увести дедлайн <текст> — записати дедлайн;\n"
                     "📌 Дедлайн — показати список дедлайнів (1, 2, 3…);\n"
                     "🗑 Видалити дедлайн <номер> — прибрати дедлайн зі списку;\n"
-                    "⭐ Оцінити <1-5> [коментар] — (reply на повідомлення) оцінити учасника;\n"
-                    "🏆 Рейтинг — статистика й шкала;\n"
+                    "⭐ Оцінити <1-5> [коментар] — (reply на повідомлення) оцінити учасника, раз на день;\n"
+                    "↩️ Забрати оцінку — (reply або @нік) забрати сьогоднішню оцінку;\n"
+                    "🏆 Рейтинг — рейтинг учасників за поточний місяць;\n"
                     "📈 Мої оцінки — твоя статистика;\n"
                     "📊 Шкала — пояснення оцінок;\n"
                     "✏️ Збільшити олівець — крутнути свій олівець (від -5 до +10 см);\n"

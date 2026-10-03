@@ -9,6 +9,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # yt-dlp з curl-cffi: імітація браузера, без якої TikTok часто повертає "Unexpected response"
 RUN pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default,curl-cffi]"
 
+# Усі дані бота (оцінки, олівці, дедлайни) пишуться сюди. Підключи до цієї папки постійний том!
+ENV DATA_DIR=/data
+
 WORKDIR /app
 COPY main.cpp .
 RUN g++ -std=c++11 -O2 -o bot main.cpp

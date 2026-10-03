@@ -1450,9 +1450,10 @@ int main() {
             const bool secondIsDeadline = pm.low.size() > 1 && startsWith(pm.low[1], "дедл");
 
             // --- Олівець ---
-            const bool isPencilRoll = (w0 == "олівець") ||
+            // Також приймаємо англійські команди з меню Telegram: /pencil, /pencils_top
+            const bool isPencilRoll = (w0 == "олівець") || (w0 == "pencil") ||
                 (w0 == "збільшити" && pm.low.size() > 1 && startsWith(pm.low[1], "олів"));
-            const bool isPencilTop = (w0 == "олівці") ||
+            const bool isPencilTop = (w0 == "олівці") || (w0 == "pencils_top") ||
                 ((w0 == "рейтинг" || w0 == "топ") && pm.low.size() > 1 && startsWith(pm.low[1], "олів"));
             const std::string pencilPath = dataPath(dataDir, "pencils_" + std::to_string(chatId) + ".txt");
 
@@ -1498,10 +1499,10 @@ int main() {
                     "IG_COOKIES: " + (igCookies.empty() ? "не заданий" : igCookies) + "\n"
                     "Видаляти оригінал: " + (deleteOriginal ? "так" : "ні"));
             }
-            else if (w0 == "передбачення" || w0 == "передбач") {
+            else if (w0 == "передбачення" || w0 == "передбач" || w0 == "fortune") {
                 sendMessage(token, chatId, buildPrediction());
             }
-            else if (w0 == "заряд" || w0 == "заряди") {
+            else if (w0 == "заряд" || w0 == "заряди" || w0 == "charge") {
                 sendMessage(token, chatId, buildCharge());
             }
             else if ((w0 == "забрати" || w0 == "прибрати" || w0 == "зняти" || w0 == "скасувати" ||

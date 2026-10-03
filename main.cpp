@@ -1179,6 +1179,29 @@ static void processVideoLink(const std::string& token, long long chatId, long lo
     remove((file + ".part").c_str());
 }
 
+// Чи є path окремим змонтованим томом (Linux: дивимось /proc/mounts).
+// Без тому файли лежать у контейнері й зникають при кожному деплої.
+static bool isMountPoint(const std::string& path) {
+#ifdef _WIN32
+    (void)path;
+    return true;               // на звичайному ПК файли й так зберігаються
+#else
+    std::string p = path;
+    while (p.size() > 1 && p[p.size() - 1] == '/') p.erase(p.size() - 1);
+    std::ifstream f("/proc/mounts");
+    if (!f.is_open()) return true;   // не можемо перевірити — не лякаємо зайвий раз
+    std::string line;
+    while (std::getline(f, line)) {
+        size_t a = line.find(' ');
+        if (a == std::string::npos) continue;
+        size_t b = line.find(' ', a + 1);
+        if (b == std::string::npos) continue;
+        if (line.substr(a + 1, b - a - 1) == p) return true;
+    }
+    return false;
+#endif
+}
+
 // ======================= main =======================
 int main() {
 #ifdef _WIN32
@@ -1246,6 +1269,17 @@ int main() {
                          "Пишу в поточну папку — дані зникнуть після рестарту!" << std::endl;
             dataDir.clear();
         }
+    }
+    const bool dataPersistent = !dataDir.empty() && isMountPoint(dataDir);
+    if (dataDir.empty()) {
+        std::cerr << "❌❌ DATA_DIR НЕ ЗАДАНО: оцінки, олівці й дедлайни лежать у контейнері "
+                     "і ЗНИКНУТЬ після кожного деплою. Задай DATA_DIR=/data і підключи том." << std::endl;
+    } else if (!dataPersistent) {
+        std::cerr << "❌❌ '" << dataDir << "' — НЕ окремий том (це звичайна папка контейнера): "
+                     "дані зникнуть після деплою. Підключи постійний том (Volume) із mount path "
+                     + dataDir << std::endl;
+    } else {
+        std::cout << "💾 '" << dataDir << "' — окремий том, дані переживуть деплой" << std::endl;
     }
     std::string activeChatFile = dataDir.empty() ? "active_chat.txt" : dataDir + "/active_chat.txt";
 
@@ -1432,6 +1466,16 @@ int main() {
             }
             else if (isPencilTop) {
                 sendMessage(token, chatId, buildPencilTop(pencilPath, loadMembers(membersPath)));
+            }
+            else if (w0 == "сховище") {
+                sendMessage(token, chatId,
+                    "💾 Сховище даних:\n"
+                    "DATA_DIR: " + (dataDir.empty() ? std::string("не заданий") : dataDir) + "\n"
+                    "Окремий том: " + (dataPersistent ? "так, дані зберігаються між деплоями"
+                                                       : "НІ, дані зникнуть після деплою") + "\n"
+                    "Оцінок у цьому чаті: " + std::to_string(loadRatings(ratingsPath).size()) + "\n"
+                    "Олівців у цьому чаті: " + std::to_string(loadPencils(pencilPath).size()) + "\n"
+                    "Дедлайнів: " + std::to_string(loadDeadlines(dlPath).size()));
             }
             else if (w0 == "відеотест") {
                 std::string imperOut = runAndRead("yt-dlp --list-impersonate-targets");

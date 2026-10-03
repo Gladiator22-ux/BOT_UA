@@ -43,8 +43,8 @@ static const double      LON        = 24.7111;
 static const std::string PLACE_NAME = "Івано-Франківськ (Івано-Франківський район)";
 static const std::string SOURCE_URL = "https://sinoptik.ua/pohoda/ivano-frankivsk";
 static const int         DAILY_HOUR = 7;   // година щоденної розсилки погоди (07:00)
-static const int         GREET_HOUR = 7;   // ранкове привітання: година
-static const int         GREET_MIN  = 30;  // ранкове привітання: хвилина (07:30)
+static const int         GREET_HOUR = 8;   // ранкове привітання: година
+static const int         GREET_MIN  = 46;  // ранкове привітання: хвилина (07:30)
 
 // ======================= Допоміжні функції =======================
 static std::string trim(const std::string& s) {

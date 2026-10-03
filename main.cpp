@@ -1117,6 +1117,50 @@ static std::string buildPencilTop(const std::string& path, const std::vector<Mem
     return s;
 }
 
+// ======================= Готові рейтинги у текстових файлах =======================
+// Рейтинг перезаписується у файл щоразу, коли змінюються дані (старий вміст стирається),
+// а за командою бот просто читає цей файл.
+static std::string pencilTopFilePath(const std::string& dataDir, long long chatId) {
+    return dataPath(dataDir, "pencil_top_" + std::to_string(chatId) + ".txt");
+}
+
+static std::string ratingTopFilePath(const std::string& dataDir, long long chatId) {
+    return dataPath(dataDir, "rating_top_" + std::to_string(chatId) + ".txt");
+}
+
+// Будує рейтинг олівців заново й перезаписує файл
+static std::string refreshPencilTopFile(const std::string& dataDir, long long chatId,
+                                        const std::string& pencilPath, const std::string& membersPath) {
+    std::string text = buildPencilTop(pencilPath, loadMembers(membersPath));
+    writeTextFile(pencilTopFilePath(dataDir, chatId), text);
+    return text;
+}
+
+// Читає рейтинг олівців з файлу (якщо файлу ще немає — створює)
+static std::string readPencilTop(const std::string& dataDir, long long chatId,
+                                 const std::string& pencilPath, const std::string& membersPath) {
+    std::string s = readTextFile(pencilTopFilePath(dataDir, chatId));
+    if (s.empty()) return refreshPencilTopFile(dataDir, chatId, pencilPath, membersPath);
+    return s;
+}
+
+// Будує рейтинг учасників заново й перезаписує файл
+static std::string refreshRatingTopFile(const std::string& dataDir, long long chatId,
+                                        const std::string& membersPath, const std::string& ratingsPath) {
+    std::string text = buildRatingTable(loadMembers(membersPath), loadRatings(ratingsPath));
+    writeTextFile(ratingTopFilePath(dataDir, chatId), text);
+    return text;
+}
+
+// Читає рейтинг учасників з файлу. Якщо файлу немає або він із минулого місяця — будує заново.
+static std::string readRatingTop(const std::string& dataDir, long long chatId,
+                                 const std::string& membersPath, const std::string& ratingsPath) {
+    std::string s = readTextFile(ratingTopFilePath(dataDir, chatId));
+    if (s.empty() || !startsWith(s, "🏆 Рейтинг учасників — " + monthTitle()))
+        return refreshRatingTopFile(dataDir, chatId, membersPath, ratingsPath);
+    return s;
+}
+
 // ======================= Відео з TikTok / Instagram =======================
 // Хост із URL (порожній рядок, якщо URL підозрілий: userinfo "@" або порт)
 static std::string getHost(const std::string& url) {
@@ -1611,11 +1655,13 @@ int main() {
                     sendMessage(token, chatId, "⚠️ Не можу визначити, хто ти.");
                 } else {
                     std::string pn = sender.name.empty() ? sender.username : sender.name;
-                    sendMessage(token, chatId, rollPencil(pencilPath, sender.id, pn));
+                    std::string pencilReply = rollPencil(pencilPath, sender.id, pn);
+                    refreshPencilTopFile(dataDir, chatId, pencilPath, membersPath); // оновлюємо файл рейтингу
+                    sendMessage(token, chatId, pencilReply);
                 }
             }
             else if (isPencilTop) {
-                sendMessage(token, chatId, buildPencilTop(pencilPath, loadMembers(membersPath)));
+                sendMessage(token, chatId, readPencilTop(dataDir, chatId, pencilPath, membersPath));
             }
             else if (w0 == "сховище") {
                 sendMessage(token, chatId,
@@ -1674,6 +1720,7 @@ int main() {
                     sendMessage(token, chatId, "✍️ Як забрати оцінку:\n• відповідай на повідомлення людини: забрати оцінку\n• або: забрати оцінку @нік\n(забирається лише сьогоднішня оцінка, вчорашні лишаються)");
                 } else {
                     int res = removeRating(ratingsPath, sender.id, target.id);
+                    if (res == 1) refreshRatingTopFile(dataDir, chatId, membersPath, ratingsPath);
                     std::string tn = nameOf(members, target.id);
                     if (!target.name.empty()) tn = target.name; else if (!target.username.empty()) tn = target.username;
                     if (res < 0)
@@ -1715,6 +1762,7 @@ int main() {
                     for (size_t i = si + 1; i < pm.orig.size(); ++i) { if (!comment.empty()) comment += ' '; comment += pm.orig[i]; }
                     touchMember(membersPath, target);
                     int res = addRating(ratingsPath, sender.id, target.id, score, comment);
+                    if (res == 0) refreshRatingTopFile(dataDir, chatId, membersPath, ratingsPath);
                     std::string tn = target.name.empty() ? target.username : target.name;
                     if (res < 0) {
                         sendMessage(token, chatId, "❌ Не вдалося зберегти оцінку: немає доступу до сховища (перевір DATA_DIR / том).");
@@ -1728,7 +1776,7 @@ int main() {
                 }
             }
             else if (w0 == "рейтинг" || w0 == "статистика") {
-                sendMessage(token, chatId, buildRatingTable(loadMembers(membersPath), loadRatings(ratingsPath)));
+                sendMessage(token, chatId, readRatingTop(dataDir, chatId, membersPath, ratingsPath));
             }
             else if (w0 == "шкала") {
                 sendMessage(token, chatId, SCALE_TEXT);

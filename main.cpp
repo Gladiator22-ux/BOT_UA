@@ -7,7 +7,8 @@
 //   TG_BOT_TOKEN, ZOOM_LINK, ALLOWED_CHATS (через кому), DATA_DIR (папка тому), TZ
 //   Для відео: потрібні yt-dlp і ffmpeg у PATH.
 //   IG_COOKIES (необов'язково) — шлях до cookies.txt для Instagram,
-//   VIDEO_DELETE_ORIGINAL=1 — видаляти повідомлення з посиланням (бот має бути адміном групи)
+//   VIDEO_DELETE_ORIGINAL=0 — НЕ видаляти повідомлення з посиланням
+//   (за замовчуванням видаляється через 10 с після відео; бот має бути адміном групи)
 //
 // Налаштування (файли поруч з exe, УСІ в кодуванні UTF-8):
 //   token.txt           — токен бота (або змінна середовища TG_BOT_TOKEN)
@@ -45,6 +46,8 @@ static const std::string SOURCE_URL = "https://sinoptik.ua/pohoda/ivano-frankivs
 static const int         DAILY_HOUR = 4;   // година щоденної розсилки погоди (07:00)
 static const int         GREET_HOUR = 4;   // ранкове привітання: година
 static const int         GREET_MIN  = 30;  // ранкове привітання: хвилина (07:30)
+static const std::string ADMIN_USERNAME = "ostapuuu"; // адміністратор @OstapUuU (в нижньому регістрі)
+static const int         DELETE_LINK_AFTER_SEC = 10;  // через скільки секунд видаляти повідомлення з посиланням
 
 // ======================= Допоміжні функції =======================
 static std::string trim(const std::string& s) {
@@ -1088,7 +1091,12 @@ static std::string rollPencil(const std::string& path, long long id, const std::
                std::to_string(p.cm) + " см. Приходь завтра!";
 
     int before = p.cm;
-    p.cm = std::max(0, p.cm + randInt(-PENCIL_MAX_LOSS, PENCIL_MAX_GAIN));
+    // Зміна ЗАВЖДИ ≠ 0: або -5..-1, або +1..+10 (мінус не опустить нижче 0 см)
+    int maxLoss = std::min(PENCIL_MAX_LOSS, before);
+    int total   = maxLoss + PENCIL_MAX_GAIN;
+    int rIdx    = randInt(0, total - 1);
+    int delta   = (rIdx < maxLoss) ? -(maxLoss - rIdx) : (rIdx - maxLoss + 1);
+    p.cm = before + delta;
     int real = p.cm - before;
     p.lastDate = today;
     int now = p.cm;
@@ -1100,6 +1108,16 @@ static std::string rollPencil(const std::string& path, long long id, const std::
     else if (real < 0) head = "📉 Олівець " + name + " зменшився на " + std::to_string(-real) + " см...";
     else               head = "😐 Олівець " + name + " не змінився.";
     return "✏️ " + head + "\nТепер він: " + std::to_string(now) + " см";
+}
+
+// Адмін: встановити точний розмір олівця будь-якому учаснику
+static bool setPencil(const std::string& path, long long id, int cm) {
+    std::vector<Pencil> v = loadPencils(path);
+    size_t idx = v.size();
+    for (size_t i = 0; i < v.size(); ++i) if (v[i].id == id) { idx = i; break; }
+    if (idx == v.size()) { Pencil n; n.id = id; v.push_back(n); }
+    v[idx].cm = cm;
+    return savePencils(path, v);
 }
 
 static std::string buildPencilTop(const std::string& path, const std::vector<Member>& members) {
@@ -1323,6 +1341,35 @@ static bool sendVideo(const std::string& token, long long chatId, const std::str
     return ok;
 }
 
+// ======================= Відкладене видалення повідомлень =======================
+struct PendingDelete { time_t due; long long chatId, msgId; };
+
+static std::vector<PendingDelete>& pendingDeletes() {
+    static std::vector<PendingDelete> v;
+    return v;
+}
+
+static void scheduleDelete(long long chatId, long long msgId, int afterSec) {
+    PendingDelete d;
+    d.due = time(nullptr) + afterSec;
+    d.chatId = chatId;
+    d.msgId = msgId;
+    pendingDeletes().push_back(d);
+}
+
+// Видаляє повідомлення, час яких настав
+static void runPendingDeletes(const std::string& token) {
+    std::vector<PendingDelete>& v = pendingDeletes();
+    time_t now = time(nullptr);
+    for (size_t i = 0; i < v.size(); ) {
+        if (v[i].due <= now) {
+            execCurl("https://api.telegram.org/bot" + token + "/deleteMessage?chat_id=" +
+                     std::to_string(v[i].chatId) + "&message_id=" + std::to_string(v[i].msgId), 10);
+            v.erase(v.begin() + i);
+        } else ++i;
+    }
+}
+
 static void processVideoLink(const std::string& token, long long chatId, long long msgId,
                              const std::string& url, const std::string& source, const std::string& who,
                              const std::string& cookies, bool deleteOriginal) {
@@ -1358,9 +1405,9 @@ static void processVideoLink(const std::string& token, long long chatId, long lo
     if (got) {
         std::string cap = "🎬 " + source + (who.empty() ? "" : " • від " + who);
         if (sendVideo(token, chatId, file, cap)) {
+            // повідомлення з посиланням видалиться через DELETE_LINK_AFTER_SEC секунд
             if (deleteOriginal && msgId != 0)
-                execCurl("https://api.telegram.org/bot" + token + "/deleteMessage?chat_id=" +
-                         std::to_string(chatId) + "&message_id=" + std::to_string(msgId), 10);
+                scheduleDelete(chatId, msgId, DELETE_LINK_AFTER_SEC);
         } else {
             sendMessage(token, chatId, "⚠️ Відео завантажено, але Telegram його не прийняв.");
         }
@@ -1415,9 +1462,10 @@ int main() {
     std::string zoomLink = getEnv("ZOOM_LINK");
     if (zoomLink.empty()) zoomLink = readTextFile("zoom.txt");
 
-    // Відео: cookies для Instagram (необов'язково) і видалення оригінального повідомлення з посиланням
+    // Відео: cookies для Instagram (необов'язково) і видалення повідомлення з посиланням
+    // (за замовчуванням ВВІМКНЕНО; вимкнути: VIDEO_DELETE_ORIGINAL=0)
     const std::string igCookies = getEnv("IG_COOKIES");
-    const bool deleteOriginal = (getEnv("VIDEO_DELETE_ORIGINAL") == "1");
+    const bool deleteOriginal = (getEnv("VIDEO_DELETE_ORIGINAL") != "0");
 
     std::set<long long> allowedChats;
     {
@@ -1523,6 +1571,9 @@ int main() {
     int lastGreetDay = -1;
 
     while (true) {
+        // --- Видаляємо повідомлення з посиланнями, час яких настав ---
+        runPendingDeletes(token);
+
         // --- Щоденна розсилка погоди (07:00) ---
         time_t now = time(nullptr);
         tm ltm = *localtime(&now);
@@ -1551,9 +1602,11 @@ int main() {
             }
         }
 
-        // --- Long polling: curl чекає до 20 с, отже додатковий sleep не потрібен ---
+        // --- Long polling: curl чекає до 20 с (або 2 с, поки є повідомлення на видалення) ---
+        int pollTimeout = pendingDeletes().empty() ? 20 : 2;
         std::string content = execCurl("https://api.telegram.org/bot" + token +
-                                       "/getUpdates?offset=" + std::to_string(offset) + "&timeout=20", 40);
+                                       "/getUpdates?offset=" + std::to_string(offset) +
+                                       "&timeout=" + std::to_string(pollTimeout), pollTimeout + 20);
 
         if (content.empty()) { // немає інтернету / збій curl
             std::this_thread::sleep_for(std::chrono::seconds(3));
@@ -1662,6 +1715,29 @@ int main() {
             }
             else if (isPencilTop) {
                 sendMessage(token, chatId, readPencilTop(dataDir, chatId, pencilPath, membersPath));
+            }
+            else if ((w0 == "змінити" || w0 == "встановити" || w0 == "задати") &&
+                     pm.low.size() > 1 && startsWith(pm.low[1], "олів")) {
+                // Тільки адмін: "змінити олівець @нік 25"
+                if (!hasSender || toLowerUa(sender.username) != ADMIN_USERNAME) {
+                    sendMessage(token, chatId, "⛔ Ця команда лише для адміністратора.");
+                } else {
+                    std::vector<Member> members = loadMembers(membersPath);
+                    const Member* f = (pm.low.size() > 2) ? findMember(members, pm.low[2]) : nullptr;
+                    bool numOk = pm.low.size() > 3 && !pm.low[3].empty();
+                    for (size_t i = 0; numOk && i < pm.low[3].size(); ++i)
+                        if (!std::isdigit((unsigned char)pm.low[3][i])) numOk = false;
+                    long cm = numOk ? std::strtol(pm.low[3].c_str(), nullptr, 10) : -1;
+                    if (!f || !numOk || cm > 10000) {
+                        sendMessage(token, chatId, "✍️ Формат: змінити олівець @нік 25\n(людина має хоч раз написати в чаті; розмір у см)");
+                    } else if (!setPencil(pencilPath, f->id, (int)cm)) {
+                        sendMessage(token, chatId, "❌ Не вдалося зберегти: немає доступу до сховища (перевір DATA_DIR / том).");
+                    } else {
+                        refreshPencilTopFile(dataDir, chatId, pencilPath, membersPath);
+                        sendMessage(token, chatId, "✏️ Адмін встановив олівець " + nameOf(members, f->id) +
+                                                   ": " + std::to_string(cm) + " см");
+                    }
+                }
             }
             else if (w0 == "сховище") {
                 sendMessage(token, chatId,
@@ -1826,7 +1902,7 @@ int main() {
                     "🏆 9. Рейтинг — рейтинг учасників за поточний місяць;\n"
                     "📈 10. Мої оцінки — твоя статистика;\n"
                     "📊 11. Шкала — пояснення оцінок;\n"
-                    "✏️ 12. Збільшити олівець — крутнути свій олівець (від -5 до +10 см);\n"
+                    "✏️ 12. Збільшити олівець — крутнути свій олівець (від -5 до +10 см, завжди змінюється);\n"
                     "🏅 13. Олівці — рейтинг олівців;\n"
                     "🔮 14. Передбачення — передбачення дня (підбадьорливе або з іронією);\n"
                     "⚡️ 15. Заряд — порція мотивації;\n"

@@ -4,7 +4,7 @@
 // Потрібен curl у PATH (у Windows 10/11 він вбудований).
 //
 // У хмарі (Docker / Northflank) налаштування беруться зі змінних середовища:
-//   TG_BOT_TOKEN, ALLOWED_CHATS (через кому), DATA_DIR (папка тому), TZ
+//   TG_BOT_TOKEN, ALLOWED_CHATS (через кому), DATA_DIR (папка тому), TZ    
 //   Для відео: потрібні yt-dlp і ffmpeg у PATH.
 //   Для фото з Instagram: потрібен gallery-dl у PATH (pip install gallery-dl).
 //   IG_COOKIES (необов'язково, але для фото з Instagram майже обов'язково) — шлях до cookies.txt

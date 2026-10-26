@@ -56,9 +56,8 @@ struct DistanceLink { const char* title; const char* url; };
 static const DistanceLink DISTANCE_LINKS[] = {
     { "Українська мова",     "https://meet.google.com/swq-zjqy-qeg" },
     { "Дискретна математика", "https://us04web.zoom.us/j/4762546366?pwd=N2c0V3pYbm45c0RvdUcxOFJjRW1kUT09" },
-    { "ООП",                 "https://us05web.zoom.us/j/83724962660?pwd=djhuQlVhdUNlY2pqYlRUZWpMQ0xxZz09" }
-};
-
+    { "ООП",                 "https://us05web.zoom.us/j/83724962660?pwd=djhuQlVhdUNlY2pqYlRUZWpMQ0xxZz09" },
+    { "Теорія ймовірностей", "https://meet.google.com/nhu-dbdk-pcz" };
 // ======================= Допоміжні функції =======================
 static std::string trim(const std::string& s) {
     size_t a = s.find_first_not_of(" \t\r\n");
@@ -1248,20 +1247,76 @@ static bool sendPhoto(const std::string& token, long long chatId, const std::str
     return ok;
 }
 
-// Качає й надсилає до 10 фото. Повертає, скільки реально надіслано.
+static std::string jsonEscape(const std::string& s) {
+    std::string r;
+    for (size_t i = 0; i < s.size(); ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"') r += "\\\"";
+        else if (c == '\\') r += "\\\\";
+        else if (c == '\n') r += "\\n";
+        else if (c == '\r') {}
+        else if (c == '\t') r += "\\t";
+        else if (c < 0x20) r += ' ';
+        else r += (char)c;
+    }
+    return r;
+}
+
+// Альбом з 2–10 фото одним повідомленням
+static bool sendPhotoGroup(const std::string& token, long long chatId,
+                           const std::vector<std::string>& files, const std::string& caption) {
+    std::string mediaFile = tmpName("media_");
+    std::string resFile = tmpName("res_");
+
+    std::string media = "[";
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (i) media += ",";
+        media += "{\"type\":\"photo\",\"media\":\"attach://p" + std::to_string(i) + "\"";
+        if (i == 0 && !caption.empty()) media += ",\"caption\":\"" + jsonEscape(caption) + "\"";
+        media += "}";
+    }
+    media += "]";
+    writeTextFile(mediaFile, media);
+
+    std::string cmd = "curl -s --max-time 120 -X POST \"https://api.telegram.org/bot" + token +
+                      "/sendMediaGroup\" -F \"chat_id=" + std::to_string(chatId) +
+                      "\" -F \"media=<" + mediaFile + "\"";
+    for (size_t i = 0; i < files.size(); ++i)
+        cmd += " -F \"p" + std::to_string(i) + "=@" + files[i] + "\"";
+    cmd += " > " + resFile;
+    system(cmd.c_str());
+
+    std::string res = readTextFile(resFile);
+    remove(mediaFile.c_str());
+    remove(resFile.c_str());
+    bool ok = contains(res, "\"ok\":true");
+    if (!ok) std::cerr << "⚠️ Не вдалося надіслати альбом: " << res << std::endl;
+    return ok;
+}
+// Качає до 10 фото й надсилає: одне — як фото, кілька — одним альбомом.
 static int sendPhotoList(const std::string& token, long long chatId,
                          const std::vector<std::string>& urls, const std::string& caption) {
-    int sent = 0;
+    std::vector<std::string> files;
     size_t n = std::min<size_t>(urls.size(), 10);
     for (size_t i = 0; i < n; ++i) {
         std::string file = tmpName("img_") + ".jpg";
-        if (downloadImageTo(urls[i], file)) {
-            std::string cap = (i == 0) ? caption : "";
-            if (n > 1 && i == 0) cap += " (" + std::to_string(n) + " фото)";
-            if (sendPhoto(token, chatId, file, cap)) ++sent;
-        }
-        remove(file.c_str());
+        if (downloadImageTo(urls[i], file)) files.push_back(file);
+        else remove(file.c_str());
     }
+
+    int sent = 0;
+    if (files.size() == 1) {
+        if (sendPhoto(token, chatId, files[0], caption)) sent = 1;
+    } else if (files.size() >= 2) {
+        std::string cap = caption + " (" + std::to_string(files.size()) + " фото)";
+        if (sendPhotoGroup(token, chatId, files, cap)) sent = (int)files.size();
+        else {
+            // запасний варіант: по одному
+            for (size_t i = 0; i < files.size(); ++i)
+                if (sendPhoto(token, chatId, files[i], i == 0 ? cap : "")) ++sent;
+        }
+    }
+    for (size_t i = 0; i < files.size(); ++i) remove(files[i].c_str());
     return sent;
 }
 

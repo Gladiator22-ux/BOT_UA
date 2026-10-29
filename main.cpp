@@ -240,10 +240,95 @@ static void saveDeadlines(const std::string& path, const std::vector<std::string
     for (size_t i = 0; i < v.size(); ++i) f << v[i] << "\n";
 }
 
+// ---------- Таймер дедлайнів ----------
+static bool parseDateToken(const std::string& w, int& d, int& m, int& y) {
+    int a = 0, b = 0, c = 0, n = 0;
+    int cnt = sscanf(w.c_str(), "%d.%d.%d%n", &a, &b, &c, &n);
+    if (cnt == 3 && n == (int)w.size()) {
+        if (c < 100) c += 2000;
+        y = c;
+    } else {
+        n = 0;
+        cnt = sscanf(w.c_str(), "%d.%d%n", &a, &b, &n);
+        if (cnt != 2 || n != (int)w.size()) return false;
+        y = 0; // рік не вказано
+    }
+    d = a; m = b;
+    return d >= 1 && d <= 31 && m >= 1 && m <= 12 && (y == 0 || (y >= 2000 && y <= 2100));
+}
+
+static bool parseTimeToken(const std::string& w, int& h, int& mi) {
+    int a = 0, b = 0, n = 0;
+    int cnt = sscanf(w.c_str(), "%d:%d%n", &a, &b, &n);
+    if (cnt != 2 || n != (int)w.size()) return false;
+    if (a < 0 || a > 23 || b < 0 || b > 59) return false;
+    h = a; mi = b;
+    return true;
+}
+
+static time_t makeTime(int y, int m, int d, int h, int mi) {
+    tm t = tm();
+    t.tm_year = y - 1900; t.tm_mon = m - 1; t.tm_mday = d;
+    t.tm_hour = h; t.tm_min = mi; t.tm_sec = 0;
+    t.tm_isdst = -1;
+    return mktime(&t);
+}
+
+// Шукає в тексті дедлайну дату: 05.11 | 05.11.2026 | 05.11 18:00 | 05.11 о 18:00
+// Якщо часу немає — вважаємо 23:59.
+static bool parseDeadlineDate(const std::string& text, time_t& out) {
+    std::vector<std::string> w;
+    std::string cur;
+    for (size_t i = 0; i <= text.size(); ++i) {
+        if (i == text.size() || std::isspace((unsigned char)text[i])) {
+            if (!cur.empty()) { w.push_back(stripPunct(cur)); cur.clear(); }
+        } else cur += text[i];
+    }
+    time_t now = time(nullptr);
+    tm nt = *localtime(&now);
+    for (size_t i = 0; i < w.size(); ++i) {
+        int d = 0, m = 0, y = 0;
+        if (!parseDateToken(w[i], d, m, y)) continue;
+        int hh = 23, mi = 59, h2 = 0, m2 = 0;
+        if (i + 1 < w.size() && parseTimeToken(w[i + 1], h2, m2)) { hh = h2; mi = m2; }
+        else if (i + 2 < w.size() &&
+                 (toLowerUa(w[i + 1]) == "о" || toLowerUa(w[i + 1]) == "в" || toLowerUa(w[i + 1]) == "o") &&
+                 parseTimeToken(w[i + 2], h2, m2)) { hh = h2; mi = m2; }
+        time_t t;
+        if (y == 0) {
+            y = nt.tm_year + 1900;
+            t = makeTime(y, m, d, hh, mi);
+            if (t != (time_t)-1 && t < now - 180LL * 86400) t = makeTime(y + 1, m, d, hh, mi);
+        } else {
+            t = makeTime(y, m, d, hh, mi);
+        }
+        if (t == (time_t)-1) return false;
+        out = t;
+        return true;
+    }
+    return false;
+}
+
+static std::string formatRemaining(long long sec) {
+    if (sec <= 0) return "⌛ термін минув";
+    long long d = sec / 86400, h = (sec % 86400) / 3600, m = (sec % 3600) / 60;
+    std::string s = "⏳ залишилось: ";
+    if (d > 0) s += std::to_string(d) + " дн. ";
+    if (d > 0 || h > 0) s += std::to_string(h) + " год. ";
+    s += std::to_string(m) + " хв.";
+    return s;
+}
+
 static std::string formatDeadlines(const std::vector<std::string>& v) {
-    if (v.empty()) return "📭 Дедлайнів поки немає.\nЩоб додати: увести дедлайн <текст>";
+    if (v.empty()) return "📭 Дедлайнів поки немає.\nЩоб додати: увести дедлайн <текст> 05.11 18:00";
     std::string s = "📌 Список дедлайнів:\n\n";
-    for (size_t i = 0; i < v.size(); ++i) s += std::to_string(i + 1) + ". " + v[i] + "\n";
+    time_t now = time(nullptr);
+    for (size_t i = 0; i < v.size(); ++i) {
+        s += std::to_string(i + 1) + ". " + v[i] + "\n";
+        time_t due;
+        if (parseDeadlineDate(v[i], due))
+            s += "    " + formatRemaining((long long)difftime(due, now)) + "\n";
+    }
     return s;
 }
 
@@ -331,6 +416,58 @@ static std::string nameOf(const std::vector<Member>& v, long long id) {
     for (size_t i = 0; i < v.size(); ++i)
         if (v[i].id == id) return v[i].name.empty() ? v[i].username : v[i].name;
     return "учасник " + std::to_string(id);
+}
+
+// ======================= Автонагадування про дедлайни =======================
+// Нагадує за добу, за годину і коли термін минув. Що вже нагадано — пам'ятає у файлі reminded_<chat>.txt
+static void checkDeadlineReminders(const std::string& token, const std::string& dataDir, long long chatId) {
+    std::vector<std::string> dl = loadDeadlines(deadlinesPath(dataDir, chatId));
+    if (dl.empty()) return;
+    const std::string remPath = dataPath(dataDir, "reminded_" + std::to_string(chatId) + ".txt");
+    std::set<std::string> texts(dl.begin(), dl.end());
+
+    std::set<std::string> done;
+    size_t loaded = 0;
+    {
+        std::ifstream f(remPath.c_str());
+        std::string line;
+        while (std::getline(f, line)) {
+            line = trim(line);
+            if (line.empty()) continue;
+            ++loaded;
+            std::vector<std::string> p = splitBar(line, 2);
+            if (p.size() == 2 && texts.count(p[1])) done.insert(line); // стерті дедлайни відкидаємо
+        }
+    }
+    bool changed = (done.size() != loaded);
+
+    time_t now = time(nullptr);
+    for (size_t i = 0; i < dl.size(); ++i) {
+        time_t due;
+        if (!parseDeadlineDate(dl[i], due)) continue;
+        long long left = (long long)difftime(due, now);
+        int stage;
+        if (left > 86400) continue;
+        else if (left > 3600) stage = 24;
+        else if (left > 0) stage = 1;
+        else if (left > -6 * 3600) stage = 0;
+        else continue;
+
+        std::string key = std::to_string(stage) + "|" + dl[i];
+        if (done.count(key)) continue;
+
+        std::string head = (stage == 24) ? "⏰ Нагадування: до дедлайну менше доби!"
+                         : (stage == 1)  ? "🚨 Менше години до дедлайну!"
+                                         : "⌛ Час дедлайну минув:";
+        std::string msg = head + "\n\n" + dl[i];
+        if (stage != 0) msg += "\n" + formatRemaining(left);
+        if (sendMessage(token, chatId, msg)) { done.insert(key); changed = true; }
+    }
+
+    if (changed) {
+        std::ofstream f(remPath.c_str(), std::ios::trunc);
+        for (std::set<std::string>::iterator it = done.begin(); it != done.end(); ++it) f << *it << "\n";
+    }
 }
 
 // ======================= Мінімальний JSON-розбір =======================
@@ -1565,12 +1702,28 @@ int main() {
     std::cout << "🤖 Бот «Живчик» (Івано-Франківськ - повний день) запущено!" << std::endl;
 
     long long offset = 0;
-    int lastSentDay = -1;
-    int lastGreetDay = -1;
+    const std::string stateFile = dataPath(dataDir, "daily_state.txt");
+    int lastSentDay = -1, lastGreetDay = -1;
+    {
+        std::string st = readTextFile(stateFile);
+        if (!st.empty()) sscanf(st.c_str(), "%d %d", &lastSentDay, &lastGreetDay);
+    }
+    time_t lastReminderCheck = 0;
 
     while (true) {
         // --- Видаляємо повідомлення з посиланнями, час яких настав ---
         runPendingDeletes(token);
+
+        // --- Нагадування про дедлайни (перевірка раз на хвилину) ---
+        if (time(nullptr) - lastReminderCheck >= 60) {
+            lastReminderCheck = time(nullptr);
+            if (!allowedChats.empty()) {
+                for (std::set<long long>::iterator it = allowedChats.begin(); it != allowedChats.end(); ++it)
+                    checkDeadlineReminders(token, dataDir, *it);
+            } else if (activeChatForCron != 0) {
+                checkDeadlineReminders(token, dataDir, activeChatForCron);
+            }
+        }
 
         // --- Щоденна розсилка погоди (07:00) ---
         time_t now = time(nullptr);
@@ -1597,6 +1750,15 @@ int main() {
             } else if (activeChatForCron != 0) {
                 lastGreetDay = ltm.tm_mday;
                 sendMessage(token, activeChatForCron, buildMorningGreeting());
+            }
+        }
+
+        // --- Запам'ятовуємо, що розсилки за сьогодні вже були ---
+        {
+            static int savedSent = -2, savedGreet = -2;
+            if (savedSent != lastSentDay || savedGreet != lastGreetDay) {
+                savedSent = lastSentDay; savedGreet = lastGreetDay;
+                writeTextFile(stateFile, std::to_string(lastSentDay) + " " + std::to_string(lastGreetDay));
             }
         }
 
@@ -1804,7 +1966,7 @@ int main() {
                     "🌤 1. Погода — прогноз на сьогодні (Івано-Франківськ);\n"
                     "📅 2. Погода завтра — прогноз на завтра;\n"
                     "💻 3. Дистанційка — посилання на пари (Укр. мова, Дискретна математика, ООП);\n"
-                    "📝 4. Увести дедлайн <текст> — записати дедлайн;\n"
+                    "📝 4. Увести дедлайн <текст з датою, напр. 05.11 18:00> — бот покаже таймер і нагадає;\n"
                     "📌 5. Дедлайн — показати список дедлайнів (1, 2, 3…);\n"
                     "🗑 6. Видалити дедлайн <номер> — прибрати дедлайн зі списку;\n"
                     "✏️ 7. Збільшити олівець — крутнути свій олівець (від -5 до +10 см, завжди змінюється);\n"

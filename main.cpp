@@ -45,8 +45,8 @@ static const double      LAT        = 48.9226;
 static const double      LON        = 24.7111;
 static const std::string PLACE_NAME = "Івано-Франківськ (Івано-Франківський район)";
 static const std::string SOURCE_URL = "https://sinoptik.ua/pohoda/ivano-frankivsk";
-static const int         DAILY_HOUR = 6;   // година щоденної розсилки погоди (07:00)
-static const int         GREET_HOUR = 6;   // ранкове привітання: година
+static const int         DAILY_HOUR = 7;   // година щоденної розсилки погоди (07:00 за Києвом)
+static const int         GREET_HOUR = 7;   // ранкове привітання: година (за Києвом)
 static const int         GREET_MIN  = 30;  // ранкове привітання: хвилина (07:30)
 static const std::string ADMIN_USERNAME = "ostapuuu"; // адміністратор @OstapUuU (в нижньому регістрі)
 static const int         DELETE_LINK_AFTER_SEC = 10;  // через скільки секунд видаляти повідомлення з посиланням на відео
@@ -1585,6 +1585,11 @@ int main() {
 #ifdef _WIN32
     SetConsoleOutputCP(65001);
     SetConsoleCP(65001);
+#else
+    // Київський час незалежно від налаштувань сервера (працює навіть без пакета tzdata).
+    // EET = UTC+2 взимку, EEST = UTC+3 влітку; перехід: остання неділя березня / жовтня.
+    setenv("TZ", "EET-2EEST,M3.5.0/3,M10.5.0/4", 1);
+    tzset();
 #endif
 
     // --- Налаштування ---

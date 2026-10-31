@@ -2,7 +2,7 @@
 // ранкові привітання, олівець, передбачення, заряд, відео та фото з TikTok/Instagram.
 // Збірка: C++11 і вище (Code::Blocks: Settings -> Compiler -> "Have g++ follow C++11 ISO standard").
 // Потрібен curl у PATH (у Windows 10/11 він вбудований).
-//
+//сасаліті
 // У хмарі (Docker / Northflank) налаштування беруться зі змінних середовища:
 //   TG_BOT_TOKEN, ALLOWED_CHATS (через кому), DATA_DIR (папка тому), TZ    
 //   Для відео: потрібні yt-dlp і ffmpeg у PATH.

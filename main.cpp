@@ -2,7 +2,7 @@
 // ранкові привітання, олівець, передбачення, заряд, відео та фото з TikTok/Instagram.
 // Збірка: C++11 і вище (Code::Blocks: Settings -> Compiler -> "Have g++ follow C++11 ISO standard").
 // Потрібен curl у PATH (у Windows 10/11 він вбудований).
-//сасаліті
+//
 // У хмарі (Docker / Northflank) налаштування беруться зі змінних середовища:
 //   TG_BOT_TOKEN, ALLOWED_CHATS (через кому), DATA_DIR (папка тому), TZ    
 //   Для відео: потрібні yt-dlp і ffmpeg у PATH.
@@ -1651,18 +1651,58 @@ int main() {
             dataDir.clear();
         }
     }
-    const bool dataPersistent = !dataDir.empty() && isMountPoint(dataDir);
+    // Лічильник запусків: файл лежить у DATA_DIR. Якщо після рестарту число росте (2, 3, ...) —
+    // дані реально переживають рестарт, незалежно від того, що показує /proc/mounts.
+    int bootCount = 0;
+    {
+        const std::string bcPath = dataPath(dataDir, "boot_count.txt");
+        std::string bc = readTextFile(bcPath);
+        if (!bc.empty()) bootCount = std::atoi(bc.c_str());
+        ++bootCount;
+        writeTextFile(bcPath, std::to_string(bootCount));
+        std::cout << "🔁 Запуск №" << bootCount << " (файл " << bcPath << ")" << std::endl;
+    }
+    const bool dataPersistent = !dataDir.empty() && (isMountPoint(dataDir) || bootCount > 1);
     if (dataDir.empty()) {
         std::cerr << "❌❌ DATA_DIR НЕ ЗАДАНО: олівці й дедлайни лежать у контейнері "
                      "і ЗНИКНУТЬ після кожного деплою. Задай DATA_DIR=/data і підключи том." << std::endl;
     } else if (!dataPersistent) {
-        std::cerr << "❌❌ '" << dataDir << "' — НЕ окремий том (це звичайна папка контейнера): "
-                     "дані зникнуть після деплою. Підключи постійний том (Volume) із mount path "
+        std::cerr << "⚠️ '" << dataDir << "': том поки не підтверджено (запуск №1 або дані не збереглися). "
+                     "Перезапусти сервіс: якщо запуск буде №2 — том працює. Mount path тому має бути "
                      + dataDir << std::endl;
     } else {
         std::cout << "💾 '" << dataDir << "' — окремий том, дані переживуть деплой" << std::endl;
     }
     std::string activeChatFile = dataDir.empty() ? "active_chat.txt" : dataDir + "/active_chat.txt";
+
+    // --- Створюємо файли даних при старті, якщо їх ще немає; наявні НЕ чіпаємо (дані беруться звідти) ---
+    {
+        std::vector<std::string> files;
+        files.push_back("daily_state.txt");
+        files.push_back("active_chat.txt");
+        for (std::set<long long>::iterator it = allowedChats.begin(); it != allowedChats.end(); ++it) {
+            std::string id = std::to_string(*it);
+            files.push_back("pencils_" + id + ".txt");
+            files.push_back("pencil_top_" + id + ".txt");
+            files.push_back("deadlines_" + id + ".txt");
+            files.push_back("members_" + id + ".txt");
+            files.push_back("reminded_" + id + ".txt");
+        }
+        for (size_t i = 0; i < files.size(); ++i) {
+            std::string fp = dataPath(dataDir, files[i]);
+            if (fileSize(fp) < 0) {
+                writeTextFile(fp, "");
+                std::cout << "📄 Створено файл: " << fp << std::endl;
+            } else {
+                std::cout << "📂 Знайдено файл: " << fp << " (" << fileSize(fp) << " байт)" << std::endl;
+            }
+        }
+        for (std::set<long long>::iterator it = allowedChats.begin(); it != allowedChats.end(); ++it) {
+            std::string id = std::to_string(*it);
+            std::cout << "📊 Чат " << id << ": олівців " << loadPencils(dataPath(dataDir, "pencils_" + id + ".txt")).size()
+                      << ", дедлайнів " << loadDeadlines(deadlinesPath(dataDir, *it)).size() << std::endl;
+        }
+    }
 
     long long activeChatForCron = 0;
     {
@@ -1906,8 +1946,9 @@ int main() {
                 sendMessage(token, chatId,
                     "💾 Сховище даних:\n"
                     "DATA_DIR: " + (dataDir.empty() ? std::string("не заданий") : dataDir) + "\n"
+                    "Запусків бота: " + std::to_string(bootCount) + " (росте після рестарту = дані зберігаються)\n"
                     "Окремий том: " + (dataPersistent ? "так, дані зберігаються між деплоями"
-                                                       : "НІ, дані зникнуть після деплою") + "\n"
+                                                       : "не підтверджено (перезапусти і глянь, чи зросла кількість запусків)") + "\n"
                     "Олівців у цьому чаті: " + std::to_string(loadPencils(pencilPath).size()) + "\n"
                     "Дедлайнів: " + std::to_string(loadDeadlines(dlPath).size()));
             }

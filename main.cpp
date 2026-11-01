@@ -1106,6 +1106,66 @@ static bool setPencil(const std::string& path, long long id, int cm) {
     return savePencils(path, v);
 }
 
+// Адмін: додати (delta > 0) або відняти (delta < 0) см від поточного розміру. Нижче 0 не опускається.
+static bool adjustPencil(const std::string& path, long long id, long long delta, long long& newCm) {
+    std::vector<Pencil> v = loadPencils(path);
+    size_t idx = v.size();
+    for (size_t i = 0; i < v.size(); ++i) if (v[i].id == id) { idx = i; break; }
+    if (idx == v.size()) { Pencil n; n.id = id; v.push_back(n); }
+    long long r = (long long)v[idx].cm + delta;
+    if (r < 0) r = 0;
+    if (r > 1000000) r = 1000000;
+    v[idx].cm = (int)r;
+    newCm = r;
+    return savePencils(path, v);
+}
+
+// ---- Олівці для тих, кого бот ще не знає (ніколи не писав у чаті) ----
+// Telegram не дає боту знайти людину за ніком, поки вона не з'явилась у чаті. Тому зміну записуємо
+// у файл pencil_pending_<чат>.txt (рядок: нік|дія|см, дія: s=встановити, a=додати, m=відняти)
+// і застосовуємо автоматично, коли ця людина вперше напише в чаті.
+static std::string pencilPendingPath(const std::string& dataDir, long long chatId) {
+    return dataPath(dataDir, "pencil_pending_" + std::to_string(chatId) + ".txt");
+}
+
+static bool addPencilPending(const std::string& path, const std::string& usernameLow, char op, long long cm) {
+    std::ofstream f(path.c_str(), std::ios::app);
+    if (!f.is_open()) return false;
+    f << usernameLow << "|" << op << "|" << cm << "\n";
+    f.flush();
+    return f.good();
+}
+
+// Повертає true, якщо щось було застосовано
+static bool applyPencilPending(const std::string& pendingPath, const std::string& pencilPath, const Member& m) {
+    const std::string uname = toLowerUa(m.username);
+    if (uname.empty()) return false;
+    std::vector<std::string> keep;
+    bool applied = false;
+    {
+        std::ifstream f(pendingPath.c_str());
+        std::string line;
+        while (std::getline(f, line)) {
+            line = trim(line);
+            if (line.empty()) continue;
+            std::vector<std::string> p = splitBar(line, 3);
+            if (p.size() < 3 || p[0] != uname || p[1].empty()) { keep.push_back(line); continue; }
+            long long cm = std::strtoll(p[2].c_str(), nullptr, 10);
+            long long tmp = 0;
+            bool ok = false;
+            if (p[1][0] == 's')      ok = setPencil(pencilPath, m.id, (int)cm);
+            else if (p[1][0] == 'a') ok = adjustPencil(pencilPath, m.id, cm, tmp);
+            else if (p[1][0] == 'm') ok = adjustPencil(pencilPath, m.id, -cm, tmp);
+            if (ok) applied = true; else keep.push_back(line);
+        }
+    }
+    if (applied) {
+        std::ofstream f(pendingPath.c_str(), std::ios::trunc);
+        for (size_t i = 0; i < keep.size(); ++i) f << keep[i] << "\n";
+    }
+    return applied;
+}
+
 static std::string buildPencilTop(const std::string& path, const std::vector<Member>& members) {
     std::vector<Pencil> v = loadPencils(path);
     if (v.empty()) return "✏️ Ще ніхто не міряв олівець.\nНапиши: Збільшити олівець";
@@ -1899,7 +1959,14 @@ int main() {
             const std::string membersPath = dataPath(dataDir, "members_" + std::to_string(chatId) + ".txt");
             Member sender;
             const bool hasSender = parseUserAt(chunk, msgPos, sender);
-            if (hasSender) touchMember(membersPath, sender);
+            if (hasSender) {
+                touchMember(membersPath, sender);
+                // Якщо адмін заздалегідь міняв олівець цій людині — застосовуємо зараз
+                if (applyPencilPending(pencilPendingPath(dataDir, chatId),
+                                       dataPath(dataDir, "pencils_" + std::to_string(chatId) + ".txt"), sender))
+                    refreshPencilTopFile(dataDir, chatId,
+                                         dataPath(dataDir, "pencils_" + std::to_string(chatId) + ".txt"), membersPath);
+            }
 
             const bool isAddVerb = (w0 == "увести" || w0 == "ввести" || w0 == "уввести" || w0 == "додати" ||
                                     w0 == "додай" || w0 == "запиши" || w0 == "записати" || w0 == "внести");
@@ -1927,20 +1994,58 @@ int main() {
             else if (isPencilTop) {
                 sendMessage(token, chatId, readPencilTop(dataDir, chatId, pencilPath, membersPath));
             }
-            else if ((w0 == "змінити" || w0 == "встановити" || w0 == "задати") &&
+            else if ((w0 == "змінити" || w0 == "встановити" || w0 == "задати" ||
+                      w0 == "додати" || w0 == "додай" || w0 == "відняти" || w0 == "відніми" || w0 == "забрати") &&
                      pm.low.size() > 1 && startsWith(pm.low[1], "олів")) {
-                // Тільки адмін: "змінити олівець @нік 25"
+                // Тільки адмін:
+                //   змінити олівець @нік 25   — встановити точний розмір
+                //   додати олівець @нік 10    — додати см до поточного
+                //   відняти олівець @нік 5    — забрати см від поточного
                 if (!hasSender || !isAdminUsername(sender.username)) {
                     sendMessage(token, chatId, "⛔ Ця команда лише для адміністратора.");
                 } else {
+                    const bool isAdd = (w0 == "додати" || w0 == "додай");
+                    const bool isSub = (w0 == "відняти" || w0 == "відніми" || w0 == "забрати");
                     std::vector<Member> members = loadMembers(membersPath);
                     const Member* f = (pm.low.size() > 2) ? findMember(members, pm.low[2]) : nullptr;
-                    bool numOk = pm.low.size() > 3 && !pm.low[3].empty();
+                    bool numOk = pm.low.size() > 3 && !pm.low[3].empty() && pm.low[3].size() <= 7;
                     for (size_t i = 0; numOk && i < pm.low[3].size(); ++i)
                         if (!std::isdigit((unsigned char)pm.low[3][i])) numOk = false;
                     long cm = numOk ? std::strtol(pm.low[3].c_str(), nullptr, 10) : -1;
-                    if (!f || !numOk || cm > 10000) {
-                        sendMessage(token, chatId, "✍️ Формат: змінити олівець @нік 25\n(людина має хоч раз написати в чаті; розмір у см)");
+                    // Чи схоже третє слово на нік Telegram (латиниця, цифри, _), а не на ім'я
+                    bool looksLikeNick = pm.low.size() > 2 && pm.low[2].size() >= 3 && pm.low[2].size() <= 32;
+                    for (size_t i = 0; looksLikeNick && i < pm.low[2].size(); ++i) {
+                        const char c = pm.low[2][i];
+                        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) looksLikeNick = false;
+                    }
+                    if (!f && numOk && cm <= 1000000 && looksLikeNick) {
+                        // Людину бот ще не бачив — запам'ятовуємо зміну, застосується коли вона вперше напише
+                        const char op = isAdd ? 'a' : (isSub ? 'm' : 's');
+                        if (!addPencilPending(pencilPendingPath(dataDir, chatId), pm.low[2], op, cm)) {
+                            sendMessage(token, chatId, "❌ Не вдалося зберегти: немає доступу до сховища (перевір DATA_DIR / том).");
+                        } else {
+                            sendMessage(token, chatId, std::string("🕓 @") + pm.low[2] + " ще не писав(ла) у цьому чаті. Зміну запам'ятав (" +
+                                                       (isAdd ? "додати " : (isSub ? "відняти " : "встановити ")) +
+                                                       std::to_string(cm) + " см), вона застосується, щойно ця людина щось напише тут.");
+                        }
+                    } else if (!f || !numOk || cm > 1000000) {
+                        sendMessage(token, chatId,
+                            "✍️ Формати (лише для адміна):\n"
+                            "змінити олівець @нік 25 — встановити точний розмір\n"
+                            "додати олівець @нік 10 — додати см\n"
+                            "відняти олівець @нік 5 — забрати см\n"
+                            "(розмір у см, від 0 до 1000000; якщо людина ще не писала в чаті, зміна застосується, коли напише)");
+                    } else if (isAdd || isSub) {
+                        long long res = 0;
+                        if (!adjustPencil(pencilPath, f->id, isAdd ? (long long)cm : -(long long)cm, res)) {
+                            sendMessage(token, chatId, "❌ Не вдалося зберегти: немає доступу до сховища (перевір DATA_DIR / том).");
+                        } else {
+                            refreshPencilTopFile(dataDir, chatId, pencilPath, membersPath);
+                            sendMessage(token, chatId, std::string("✏️ Адмін ") + (isAdd ? "додав " : "забрав ") +
+                                                       std::to_string(cm) + " см " + (isAdd ? "до" : "від") +
+                                                       " олівця " + nameOf(members, f->id) +
+                                                       ". Тепер: " + std::to_string(res) + " см");
+                        }
                     } else if (!setPencil(pencilPath, f->id, (int)cm)) {
                         sendMessage(token, chatId, "❌ Не вдалося зберегти: немає доступу до сховища (перевір DATA_DIR / том).");
                     } else {

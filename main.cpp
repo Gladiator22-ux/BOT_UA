@@ -48,7 +48,8 @@ static const std::string SOURCE_URL = "https://sinoptik.ua/pohoda/ivano-frankivs
 static const int         DAILY_HOUR = 7;   // година щоденної розсилки погоди (07:00 за Києвом)
 static const int         GREET_HOUR = 7;   // ранкове привітання: година (за Києвом)
 static const int         GREET_MIN  = 30;  // ранкове привітання: хвилина (07:30)
-static const char* const ADMIN_USERNAMES[] =  "ostapuuu", "notyourjo4" ;// адміністратор @OstapUuU (в нижньому регістрі)
+// Адміністратори: ніки в Telegram БЕЗ @ і ЗАВЖДИ малими літерами.
+static const char* const ADMIN_USERNAMES[] = { "ostapuuu", "notyourjo4" };
 static const int         DELETE_LINK_AFTER_SEC = 10;  // через скільки секунд видаляти повідомлення з посиланням на відео
 
 // ======================= Посилання для команди «дистанційка» =======================
@@ -184,6 +185,13 @@ struct ParsedMsg {
     std::vector<std::string> low;   // ті самі слова: нижній регістр, без розділових знаків по краях
     std::string clean;              // low через пробіл
 };
+
+static bool isAdminUsername(const std::string& username) {
+    const std::string u = toLowerUa(username);
+    for (size_t i = 0; i < sizeof(ADMIN_USERNAMES) / sizeof(ADMIN_USERNAMES[0]); ++i)
+        if (u == ADMIN_USERNAMES[i]) return true;
+    return false;
+}
 
 static std::string stripPunct(const std::string& w) {
     size_t a = 0, b = w.size();
@@ -1922,7 +1930,7 @@ int main() {
             else if ((w0 == "змінити" || w0 == "встановити" || w0 == "задати") &&
                      pm.low.size() > 1 && startsWith(pm.low[1], "олів")) {
                 // Тільки адмін: "змінити олівець @нік 25"
-                if (!hasSender || toLowerUa(sender.username) != ADMIN_USERNAME) {
+                if (!hasSender || !isAdminUsername(sender.username)) {
                     sendMessage(token, chatId, "⛔ Ця команда лише для адміністратора.");
                 } else {
                     std::vector<Member> members = loadMembers(membersPath);

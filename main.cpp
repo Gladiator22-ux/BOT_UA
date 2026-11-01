@@ -48,7 +48,7 @@ static const std::string SOURCE_URL = "https://sinoptik.ua/pohoda/ivano-frankivs
 static const int         DAILY_HOUR = 7;   // година щоденної розсилки погоди (07:00 за Києвом)
 static const int         GREET_HOUR = 7;   // ранкове привітання: година (за Києвом)
 static const int         GREET_MIN  = 30;  // ранкове привітання: хвилина (07:30)
-static const std::string ADMIN_USERNAME = "ostapuuu"; // адміністратор @OstapUuU (в нижньому регістрі)
+static const std::string ADMIN_USERNAME = "ostapuuu" "notyourjo4"; // адміністратор @OstapUuU (в нижньому регістрі)
 static const int         DELETE_LINK_AFTER_SEC = 10;  // через скільки секунд видаляти повідомлення з посиланням на відео
 
 // ======================= Посилання для команди «дистанційка» =======================

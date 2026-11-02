@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 #include <set>
+#include <map>
 #include <algorithm>
 #include <thread>
 #include <chrono>
@@ -1625,6 +1626,368 @@ static void processVideoLink(const std::string& token, long long chatId, long lo
     remove((file + ".part").c_str());
 }
 
+// ======================= Вибір дати дедлайну кнопками =======================
+// «увести дедлайн <текст>» -> кнопки: місяць -> число -> година -> хвилини -> «Готово».
+// Кожен крок замінює попередній (те саме повідомлення редагується), стрілки ◀ ▶ гортають сторінки.
+struct Btn {
+    std::string text, data;
+    Btn() {}
+    Btn(const std::string& t, const std::string& d) : text(t), data(d) {}
+};
+typedef std::vector<Btn> BtnRow;
+
+static std::string kbJson(const std::vector<BtnRow>& rows) {
+    std::string s = "{\"inline_keyboard\":[";
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (i) s += ",";
+        s += "[";
+        for (size_t j = 0; j < rows[i].size(); ++j) {
+            if (j) s += ",";
+            s += "{\"text\":\"" + jsonEscape(rows[i][j].text) + "\",\"callback_data\":\"" +
+                 jsonEscape(rows[i][j].data) + "\"}";
+        }
+        s += "]";
+    }
+    s += "]}";
+    return s;
+}
+
+// Надсилає повідомлення з кнопками, повертає message_id (0 — помилка)
+static long long tgSendKb(const std::string& token, long long chatId, const std::string& text, const std::string& kb) {
+    std::string msgFile = tmpName("msg_"), kbFile = tmpName("kb_"), resFile = tmpName("res_");
+    writeTextFile(msgFile, text);
+    writeTextFile(kbFile, kb);
+    std::string cmd = "curl -s --max-time 20 -X POST \"https://api.telegram.org/bot" + token +
+                      "/sendMessage\" -F \"chat_id=" + std::to_string(chatId) +
+                      "\" -F \"text=<" + msgFile + "\" -F \"reply_markup=<" + kbFile + "\" > " + resFile;
+    system(cmd.c_str());
+    std::string res = readTextFile(resFile);
+    remove(msgFile.c_str());
+    remove(kbFile.c_str());
+    remove(resFile.c_str());
+    if (!contains(res, "\"ok\":true")) {
+        std::cerr << "⚠️ Не вдалося надіслати кнопки: " << res << std::endl;
+        return 0;
+    }
+    size_t p = findKey(res, "message_id");
+    return p == std::string::npos ? 0 : std::strtoll(res.c_str() + p, nullptr, 10);
+}
+
+// Редагує текст і кнопки повідомлення
+static bool tgEditKb(const std::string& token, long long chatId, long long msgId,
+                     const std::string& text, const std::string& kb) {
+    std::string msgFile = tmpName("msg_"), kbFile = tmpName("kb_"), resFile = tmpName("res_");
+    writeTextFile(msgFile, text);
+    writeTextFile(kbFile, kb);
+    std::string cmd = "curl -s --max-time 20 -X POST \"https://api.telegram.org/bot" + token +
+                      "/editMessageText\" -F \"chat_id=" + std::to_string(chatId) +
+                      "\" -F \"message_id=" + std::to_string(msgId) +
+                      "\" -F \"text=<" + msgFile + "\" -F \"reply_markup=<" + kbFile + "\" > " + resFile;
+    system(cmd.c_str());
+    std::string res = readTextFile(resFile);
+    remove(msgFile.c_str());
+    remove(kbFile.c_str());
+    remove(resFile.c_str());
+    bool ok = contains(res, "\"ok\":true");
+    if (!ok && !contains(res, "not modified")) std::cerr << "⚠️ Не вдалося змінити повідомлення: " << res << std::endl;
+    return ok;
+}
+
+// Відповідь на натискання кнопки (прибирає «годинник»); text — необов'язкове спливаюче повідомлення
+static void tgAnswerCb(const std::string& token, const std::string& cbId, const std::string& text) {
+    if (cbId.empty()) return;
+    for (size_t i = 0; i < cbId.size(); ++i)
+        if (!std::isdigit((unsigned char)cbId[i])) return;   // id йде в командний рядок — лише цифри
+    std::string txtFile = tmpName("cb_");
+    std::string cmd = "curl -s --max-time 10 -X POST \"https://api.telegram.org/bot" + token +
+                      "/answerCallbackQuery\" -F \"callback_query_id=" + cbId + "\"";
+    if (!text.empty()) {
+        writeTextFile(txtFile, text);
+        cmd += " -F \"text=<" + txtFile + "\"";
+    }
+    cmd += " > " + std::string(
+#ifdef _WIN32
+        "NUL"
+#else
+        "/dev/null"
+#endif
+    );
+    system(cmd.c_str());
+    remove(txtFile.c_str());
+}
+
+struct DlPick {
+    long long owner;          // хто почав вибір (тільки він може тиснути кнопки)
+    std::string text;         // текст дедлайну
+    int y, m, d, h;
+    time_t created;
+    DlPick() : owner(0), y(0), m(0), d(0), h(0), created(0) {}
+};
+typedef std::pair<long long, long long> ChatMsg;
+
+static std::map<ChatMsg, DlPick>& dlPicks() { static std::map<ChatMsg, DlPick> m; return m; }
+// (чат, користувач) -> коли написав «увести дедлайн» без тексту
+static std::map<ChatMsg, time_t>& dlAwaiting() { static std::map<ChatMsg, time_t> m; return m; }
+
+static const char* const MONTH_FULL[12] = {"Січень", "Лютий", "Березень", "Квітень", "Травень", "Червень",
+                                           "Липень", "Серпень", "Вересень", "Жовтень", "Листопад", "Грудень"};
+static const char* const MONTH_SHORT[12] = {"Січ", "Лют", "Бер", "Кві", "Тра", "Чер",
+                                            "Лип", "Сер", "Вер", "Жов", "Лис", "Гру"};
+
+static int daysInMonth(int y, int m) {
+    static const int dm[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) return 29;
+    return dm[m - 1];
+}
+
+static std::string pad2(int v) {
+    char b[16];
+    snprintf(b, sizeof(b), "%02d", v);
+    return b;
+}
+
+static BtnRow navRow(const std::string& kind, int page, int pages) {
+    BtnRow r;
+    r.push_back(page > 0 ? Btn("◀️", "dl|" + kind + "|" + std::to_string(page - 1)) : Btn("·", "dl|noop|0"));
+    r.push_back(Btn(std::to_string(page + 1) + "/" + std::to_string(pages), "dl|noop|0"));
+    r.push_back(page + 1 < pages ? Btn("▶️", "dl|" + kind + "|" + std::to_string(page + 1)) : Btn("·", "dl|noop|0"));
+    return r;
+}
+
+static BtnRow backCancelRow(const std::string& backLabel, const std::string& backStep) {
+    BtnRow r;
+    if (!backStep.empty()) r.push_back(Btn(backLabel, "dl|bk|" + backStep));
+    r.push_back(Btn("✖️ Скасувати", "dl|x|0"));
+    return r;
+}
+
+// Будує текст і клавіатуру потрібного кроку: month | day | hour | min
+static void dlRender(const DlPick& st, const std::string& step, int page, std::string& text, std::string& kbOut) {
+    std::vector<BtnRow> rows;
+    time_t now = time(nullptr);
+    tm lt = *localtime(&now);
+    const int curY = lt.tm_year + 1900, curM = lt.tm_mon + 1, curD = lt.tm_mday;
+    const std::string head = "📝 Дедлайн: " + st.text + "\n\n";
+    const std::string dateTxt = pad2(st.d) + "." + pad2(st.m) + "." + std::to_string(st.y);
+
+    if (step == "month") {
+        text = head + "📅 Обери місяць:";
+        const int per = 6, pages = 2;
+        if (page < 0) page = 0;
+        if (page >= pages) page = pages - 1;
+        BtnRow row;
+        for (int i = page * per; i < (page + 1) * per; ++i) {
+            int mm = (curM - 1 + i) % 12 + 1, yy = curY + (curM - 1 + i) / 12;
+            std::string label = MONTH_SHORT[mm - 1];
+            if (yy != curY) label += " " + std::to_string(yy);
+            row.push_back(Btn(label, "dl|m|" + std::to_string(i)));
+            if (row.size() == 3) { rows.push_back(row); row.clear(); }
+        }
+        if (!row.empty()) rows.push_back(row);
+        rows.push_back(navRow("mp", page, pages));
+        rows.push_back(backCancelRow("", ""));
+    } else if (step == "day") {
+        text = head + "📅 " + MONTH_FULL[st.m - 1] + " " + std::to_string(st.y) + "\nОбери число:";
+        const int first = (st.y == curY && st.m == curM) ? curD : 1;
+        const int last = daysInMonth(st.y, st.m);
+        const int cnt = last - first + 1, per = 14;
+        const int pages = (cnt + per - 1) / per;
+        if (page < 0) page = 0;
+        if (page >= pages) page = pages - 1;
+        BtnRow row;
+        for (int k = page * per; k < std::min(cnt, (page + 1) * per); ++k) {
+            int d = first + k;
+            row.push_back(Btn(std::to_string(d), "dl|d|" + std::to_string(d)));
+            if (row.size() == 7) { rows.push_back(row); row.clear(); }
+        }
+        if (!row.empty()) rows.push_back(row);
+        if (pages > 1) rows.push_back(navRow("dp", page, pages));
+        rows.push_back(backCancelRow("⬅️ Місяць", "month"));
+    } else if (step == "hour") {
+        text = head + "📅 " + dateTxt + "\n🕐 Обери годину:";
+        const int per = 12, pages = 2;
+        if (page < 0) page = 0;
+        if (page >= pages) page = pages - 1;
+        BtnRow row;
+        for (int h = page * per; h < (page + 1) * per; ++h) {
+            row.push_back(Btn(pad2(h), "dl|h|" + std::to_string(h)));
+            if (row.size() == 6) { rows.push_back(row); row.clear(); }
+        }
+        if (!row.empty()) rows.push_back(row);
+        rows.push_back(navRow("hp", page, pages));
+        rows.push_back(BtnRow(1, Btn("⏭ Без часу (до 23:59)", "dl|nt|0")));
+        rows.push_back(backCancelRow("⬅️ Число", "day"));
+    } else { // min
+        text = head + "📅 " + dateTxt + "\n🕐 " + pad2(st.h) + ":__ — обери хвилини:";
+        BtnRow row;
+        const int mins[4] = {0, 15, 30, 45};
+        for (int i = 0; i < 4; ++i)
+            row.push_back(Btn(pad2(st.h) + ":" + pad2(mins[i]), "dl|mi|" + std::to_string(mins[i])));
+        rows.push_back(row);
+        rows.push_back(backCancelRow("⬅️ Година", "hour"));
+    }
+    kbOut = kbJson(rows);
+}
+
+static void startDeadlinePicker(const std::string& token, long long chatId, long long userId, const std::string& text) {
+    time_t now = time(nullptr);
+    for (std::map<ChatMsg, DlPick>::iterator it = dlPicks().begin(); it != dlPicks().end(); ) {
+        if (it->second.created < now - 86400) it = dlPicks().erase(it);
+        else ++it;
+    }
+    DlPick st;
+    st.owner = userId;
+    st.text = text;
+    st.created = now;
+    std::string t, kb;
+    dlRender(st, "month", 0, t, kb);
+    long long id = tgSendKb(token, chatId, t, kb);
+    if (id == 0) {
+        sendMessage(token, chatId, "⚠️ Не вдалося показати кнопки. Спробуй дописати дату в тексті: 05.11 18:00");
+        return;
+    }
+    dlPicks()[ChatMsg(chatId, id)] = st;
+}
+
+// Якщо дата вже є в тексті — зберігаємо одразу, інакше показуємо кнопки вибору
+static void addDeadlineOrPick(const std::string& token, const std::string& dataDir, long long chatId,
+                              long long userId, const std::string& body) {
+    time_t tmp;
+    if (parseDeadlineDate(body, tmp)) {
+        const std::string dlPath = deadlinesPath(dataDir, chatId);
+        std::vector<std::string> v = loadDeadlines(dlPath);
+        v.push_back(body);
+        saveDeadlines(dlPath, v);
+        sendMessage(token, chatId, "✅ Дедлайн записано під номером " + std::to_string(v.size()) + ":\n" + body +
+                                   "\n" + formatRemaining((long long)difftime(tmp, time(nullptr))));
+    } else {
+        startDeadlinePicker(token, chatId, userId, body);
+    }
+}
+
+// Розбирає номери з слова: "3", "1,2,3", "2-4" -> множина
+static void parseNumberList(const std::string& w, std::set<int>& out) {
+    size_t i = 0;
+    while (i < w.size()) {
+        if (!std::isdigit((unsigned char)w[i])) { ++i; continue; }
+        long a = 0;
+        while (i < w.size() && std::isdigit((unsigned char)w[i])) { a = a * 10 + (w[i] - '0'); if (a > 100000) a = 100000; ++i; }
+        long b = a;
+        if (i + 1 < w.size() && w[i] == '-' && std::isdigit((unsigned char)w[i + 1])) {
+            ++i;
+            b = 0;
+            while (i < w.size() && std::isdigit((unsigned char)w[i])) { b = b * 10 + (w[i] - '0'); if (b > 100000) b = 100000; ++i; }
+        }
+        if (b < a) std::swap(a, b);
+        if (b - a > 1000) b = a + 1000;
+        for (long x = a; x <= b; ++x) out.insert((int)x);
+    }
+}
+
+// Обробка натискання кнопки (callback_query)
+static void handleDeadlineCallback(const std::string& token, const std::string& dataDir,
+                                   const std::set<long long>& allowed, const std::string& chunk, size_t cbPos) {
+    const std::string idPat = "\"callback_query\":{\"id\":\"";
+    std::string cbId = readJsonString(chunk, cbPos + idPat.size() - 1);
+
+    Member from;
+    if (!parseUserAt(chunk, cbPos, from)) { tgAnswerCb(token, cbId, ""); return; }
+
+    const std::string chatPat = "\"chat\":{\"id\":";
+    size_t cp = chunk.find(chatPat, cbPos);
+    size_t mp = findKey(chunk, "message_id", cbPos);
+    size_t dp = chunk.rfind("\"data\":\"");
+    if (cp == std::string::npos || mp == std::string::npos || dp == std::string::npos || dp < cbPos) {
+        tgAnswerCb(token, cbId, "");
+        return;
+    }
+    long long chatId = std::strtoll(chunk.c_str() + cp + chatPat.size(), nullptr, 10);
+    long long msgId = std::strtoll(chunk.c_str() + mp, nullptr, 10);
+    std::string data = readJsonString(chunk, dp + 7);
+
+    if (!allowed.empty() && allowed.find(chatId) == allowed.end()) return;
+    if (!startsWith(data, "dl|")) { tgAnswerCb(token, cbId, ""); return; }
+
+    std::vector<std::string> parts = splitBar(data, 3);
+    if (parts.size() < 3) { tgAnswerCb(token, cbId, ""); return; }
+    const std::string cmd = parts[1];
+    const int arg = std::atoi(parts[2].c_str());
+    const std::string emptyKb = kbJson(std::vector<BtnRow>());
+
+    std::map<ChatMsg, DlPick>::iterator it = dlPicks().find(ChatMsg(chatId, msgId));
+    if (it == dlPicks().end()) {
+        tgAnswerCb(token, cbId, "⌛ Меню застаріло");
+        tgEditKb(token, chatId, msgId, "⌛ Це меню застаріло. Напиши «увести дедлайн» ще раз.", emptyKb);
+        return;
+    }
+    DlPick& st = it->second;
+    if (st.owner != 0 && st.owner != from.id) {
+        tgAnswerCb(token, cbId, "Це меню іншої людини");
+        return;
+    }
+    tgAnswerCb(token, cbId, "");
+
+    if (cmd == "noop") return;
+
+    if (cmd == "x") {
+        dlPicks().erase(it);
+        tgEditKb(token, chatId, msgId, "❌ Скасовано.", emptyKb);
+        return;
+    }
+
+    std::string step;
+    int page = 0;
+    if (cmd == "mp")      { step = "month"; page = arg; }
+    else if (cmd == "m") {
+        if (arg < 0 || arg > 11) return;
+        time_t now = time(nullptr);
+        tm lt = *localtime(&now);
+        int curY = lt.tm_year + 1900, curM = lt.tm_mon + 1;
+        st.m = (curM - 1 + arg) % 12 + 1;
+        st.y = curY + (curM - 1 + arg) / 12;
+        step = "day";
+    }
+    else if (cmd == "dp") { step = "day"; page = arg; }
+    else if (cmd == "d") {
+        if (arg < 1 || arg > daysInMonth(st.y, st.m)) return;
+        st.d = arg;
+        step = "hour";
+        page = 1;                       // одразу показуємо 12:00–23:00
+    }
+    else if (cmd == "hp") { step = "hour"; page = arg; }
+    else if (cmd == "h") {
+        if (arg < 0 || arg > 23) return;
+        st.h = arg;
+        step = "min";
+    }
+    else if (cmd == "bk") {
+        step = parts[2];
+        if (step != "month" && step != "day" && step != "hour") return;
+        if (step == "hour") page = 1;
+    }
+    else if (cmd == "nt" || cmd == "mi") {
+        // Готово: зберігаємо дедлайн
+        std::string body = st.text + " " + pad2(st.d) + "." + pad2(st.m) + "." + std::to_string(st.y);
+        if (cmd == "mi") body += " " + pad2(st.h) + ":" + pad2(arg);
+        const std::string dlPath = deadlinesPath(dataDir, chatId);
+        std::vector<std::string> v = loadDeadlines(dlPath);
+        v.push_back(body);
+        saveDeadlines(dlPath, v);
+        std::string done = "✅ Все готово! Дедлайн записано під номером " + std::to_string(v.size()) + ":\n" + body;
+        time_t due;
+        if (parseDeadlineDate(body, due))
+            done += "\n" + formatRemaining((long long)difftime(due, time(nullptr)));
+        dlPicks().erase(it);
+        tgEditKb(token, chatId, msgId, done, emptyKb);
+        return;
+    }
+    else return;
+
+    std::string text, kb;
+    dlRender(st, step, page, text, kb);
+    tgEditKb(token, chatId, msgId, text, kb);
+}
+
 // Чи є path окремим змонтованим томом (Linux: дивимось /proc/mounts).
 // Без тому файли лежать у контейнері й зникають при кожному деплої.
 static bool isMountPoint(const std::string& path) {
@@ -1908,6 +2271,14 @@ int main() {
             if (updateId + 1 > offset) offset = updateId + 1; // підтверджуємо апдейт
 
             std::cout << "📥 Апдейт " << updateId << std::endl;
+            {
+                // Натискання inline-кнопки (вибір дати дедлайну)
+                size_t cbPos = chunk.find("\"callback_query\":{");
+                if (cbPos != std::string::npos) {
+                    handleDeadlineCallback(token, dataDir, allowedChats, chunk, cbPos);
+                    continue;
+                }
+            }
             // Тільки звичайні повідомлення (edited_message тощо ігноруємо)
             size_t msgPos = chunk.find("\"message\":{");
             if (msgPos == std::string::npos) continue;
@@ -1966,6 +2337,23 @@ int main() {
                                        dataPath(dataDir, "pencils_" + std::to_string(chatId) + ".txt"), sender))
                     refreshPencilTopFile(dataDir, chatId,
                                          dataPath(dataDir, "pencils_" + std::to_string(chatId) + ".txt"), membersPath);
+            }
+
+            // --- Чекаємо текст дедлайну після «увести дедлайн» без тексту ---
+            if (hasSender) {
+                std::map<ChatMsg, time_t>::iterator aw = dlAwaiting().find(ChatMsg(chatId, sender.id));
+                if (aw != dlAwaiting().end()) {
+                    const bool fresh = (time(nullptr) - aw->second) < 600;
+                    dlAwaiting().erase(aw);
+                    if (fresh && msgText[0] != '/') {
+                        std::string body;
+                        for (size_t i = 0; i < pm.orig.size(); ++i) { if (!body.empty()) body += ' '; body += pm.orig[i]; }
+                        if (!body.empty()) {
+                            addDeadlineOrPick(token, dataDir, chatId, sender.id, body);
+                            continue;
+                        }
+                    }
+                }
             }
 
             const bool isAddVerb = (w0 == "увести" || w0 == "ввести" || w0 == "уввести" || w0 == "додати" ||
@@ -2094,29 +2482,46 @@ int main() {
                 sendMessage(token, chatId, buildCharge());
             }
             else if (isAddVerb && secondIsDeadline) {
-                // "Увести дедлайн Здати лабу до 05.10"
+                // "увести дедлайн Здати лабу"  -> кнопки вибору дати
+                // "увести дедлайн Здати лабу 05.11 18:00" -> зберігається одразу
                 std::string body;
                 for (size_t i = 2; i < pm.orig.size(); ++i) { if (!body.empty()) body += ' '; body += pm.orig[i]; }
                 if (body.empty()) {
-                    sendMessage(token, chatId, "✍️ Напиши так: увести дедлайн <текст>\nНаприклад: увести дедлайн Здати лабу до 05.10");
+                    if (hasSender) {
+                        dlAwaiting()[ChatMsg(chatId, sender.id)] = time(nullptr);
+                        sendMessage(token, chatId, "✍️ Напиши текст дедлайну наступним повідомленням, напр.: Здати лабу з ООП\nДату й час оберемо кнопками.");
+                    } else {
+                        sendMessage(token, chatId, "✍️ Напиши так: увести дедлайн <текст>\nНаприклад: увести дедлайн Здати лабу з ООП");
+                    }
                 } else {
-                    std::vector<std::string> v = loadDeadlines(dlPath);
-                    v.push_back(body);
-                    saveDeadlines(dlPath, v);
-                    sendMessage(token, chatId, "✅ Дедлайн записано під номером " + std::to_string(v.size()) + ":\n" + body);
+                    addDeadlineOrPick(token, dataDir, chatId, hasSender ? sender.id : 0, body);
                 }
             }
             else if (isDelVerb && secondIsDeadline) {
-                // "видалити дедлайн 2"
+                // "видалити дедлайн 2"  |  "видалити дедлайн 1 3 5"  |  "видалити дедлайн 2-4"
                 std::vector<std::string> v = loadDeadlines(dlPath);
-                long n = (pm.low.size() > 2) ? std::strtol(pm.low[2].c_str(), nullptr, 10) : 0;
-                if (n >= 1 && (size_t)n <= v.size()) {
-                    std::string gone = v[n - 1];
-                    v.erase(v.begin() + (n - 1));
-                    saveDeadlines(dlPath, v);
-                    sendMessage(token, chatId, "🗑 Видалено: " + gone + "\n\n" + formatDeadlines(v));
+                std::set<int> nums;
+                for (size_t i = 2; i < pm.low.size(); ++i) parseNumberList(pm.low[i], nums);
+                std::vector<int> okNums;
+                std::string missing;
+                for (std::set<int>::iterator it = nums.begin(); it != nums.end(); ++it) {
+                    if (*it >= 1 && (size_t)*it <= v.size()) okNums.push_back(*it);
+                    else { if (!missing.empty()) missing += ", "; missing += std::to_string(*it); }
+                }
+                if (okNums.empty()) {
+                    sendMessage(token, chatId, "⚠️ Вкажи номери зі списку, напр.:\nвидалити дедлайн 2\nвидалити дедлайн 1 3 5\nвидалити дедлайн 2-4" +
+                                               (missing.empty() ? std::string() : "\n\nТакого номера немає: " + missing));
                 } else {
-                    sendMessage(token, chatId, "⚠️ Вкажи номер зі списку: видалити дедлайн 2");
+                    std::string gone;
+                    for (size_t k = 0; k < okNums.size(); ++k)
+                        gone += "• " + std::to_string(okNums[k]) + ". " + v[okNums[k] - 1] + "\n";
+                    for (size_t k = okNums.size(); k-- > 0; )      // з кінця, щоб номери не з'їжджали
+                        v.erase(v.begin() + (okNums[k] - 1));
+                    saveDeadlines(dlPath, v);
+                    std::string msg = "🗑 Видалено (" + std::to_string(okNums.size()) + "):\n" + gone;
+                    if (!missing.empty()) msg += "\n⚠️ Немає номерів: " + missing + "\n";
+                    msg += "\n" + formatDeadlines(v);
+                    sendMessage(token, chatId, msg);
                 }
             }
             else if (w0 == "старт" || w0 == "start" || w0 == "help" || w0 == "команди" || w0 == "допомога") {
@@ -2125,9 +2530,9 @@ int main() {
                     "🌤 1. Погода — прогноз на сьогодні (Івано-Франківськ);\n"
                     "📅 2. Погода завтра — прогноз на завтра;\n"
                     "💻 3. Дистанційка — посилання на пари (Укр. мова, Дискретна математика, ООП);\n"
-                    "📝 4. Увести дедлайн <текст з датою, напр. 05.11 18:00> — бот покаже таймер і нагадає;\n"
+                    "📝 4. Увести дедлайн <текст> — обери місяць, число й час кнопками (або одразу з датою: 05.11 18:00); бот покаже таймер і нагадає;\n"
                     "📌 5. Дедлайн — показати список дедлайнів (1, 2, 3…);\n"
-                    "🗑 6. Видалити дедлайн <номер> — прибрати дедлайн зі списку;\n"
+                    "🗑 6. Видалити дедлайн <номери> — напр. видалити дедлайн 1 3 5 або 2-4;\n"
                     "✏️ 7. Збільшити олівець — крутнути свій олівець (від -5 до +10 см, завжди змінюється);\n"
                     "🏅 8. Олівці — рейтинг олівців;\n"
                     "🔮 9. Передбачення — передбачення дня (підбадьорливе або з іронією);\n"

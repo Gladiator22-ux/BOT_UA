@@ -53,6 +53,15 @@ static const int         GREET_MIN  = 30;  // ранкове привітанн�
 static const char* const ADMIN_USERNAMES[] = { "ostapuuu", "notyourjo4" };
 static const int         DELETE_LINK_AFTER_SEC = 10;  // через скільки секунд видаляти повідомлення з посиланням на відео
 
+// ======================= Чати для пересилання з приватного чату бота =======================
+// Адміністратор пише боту в пп команду «чат», обирає кнопкою чат — і все, що він далі напише боту,
+// бот надсилає в обраний чат від свого імені.
+struct RelayChat { long long id; const char* title; };
+static const RelayChat RELAY_CHATS[] = {
+    { -1003626174280LL, "Чат 1" },
+    { -1003083431019LL, "Чат 2" }
+};
+
 // ======================= Посилання для команди «дистанційка» =======================
 struct DistanceLink { const char* title; const char* url; };
 static const DistanceLink DISTANCE_LINKS[] = {
@@ -60,8 +69,7 @@ static const DistanceLink DISTANCE_LINKS[] = {
     { "Дискретна математика", "https://us04web.zoom.us/j/4762546366?pwd=N2c0V3pYbm45c0RvdUcxOFJjRW1kUT09" },
     { "ООП",                 "https://us05web.zoom.us/j/83724962660?pwd=djhuQlVhdUNlY2pqYlRUZWpMQ0xxZz09" },
     { "Теорія ймовірностей", "https://meet.google.com/nhu-dbdk-pcz" },
-    { "Технології розробки ігрових систем", "https://us05web.zoom.us/j/9843417032?pwd=K0wzL1hGWmNrWlVkTURMb3phb2pNUT09" },
-    { "Методи прийняття рішень", "https://us05web.zoom.us/j/4018092691?pwd=Tm8vR1RCemNsZDdJUzFpalNqR0w5UT09" }
+    { "Технології розробки ігрових систем", "https://us05web.zoom.us/j/9843417032?pwd=K0wzL1hGWmNrWlVkTURMb3phb2pNUT09" }
 };
 // ======================= Допоміжні функції =======================
 static std::string trim(const std::string& s) {
@@ -1990,6 +1998,121 @@ static void handleDeadlineCallback(const std::string& token, const std::string& 
     tgEditKb(token, chatId, msgId, text, kb);
 }
 
+// ======================= Пересилання з пп бота в обраний чат =======================
+static std::map<long long, long long>& relayTargets() {   // id адміна -> id обраного чату
+    static std::map<long long, long long> m;
+    return m;
+}
+
+static std::string relayTitle(long long id) {
+    const size_t cnt = sizeof(RELAY_CHATS) / sizeof(RELAY_CHATS[0]);
+    for (size_t i = 0; i < cnt; ++i)
+        if (RELAY_CHATS[i].id == id) return RELAY_CHATS[i].title;
+    return "";
+}
+
+static void showRelayMenu(const std::string& token, long long privChatId, long long adminId) {
+    std::vector<BtnRow> rows;
+    const size_t cnt = sizeof(RELAY_CHATS) / sizeof(RELAY_CHATS[0]);
+    for (size_t i = 0; i < cnt; ++i)
+        rows.push_back(BtnRow(1, Btn("💬 " + std::string(RELAY_CHATS[i].title), "rl|" + std::to_string(i + 1))));
+    rows.push_back(BtnRow(1, Btn("🚫 Вимкнути пересилання", "rl|0")));
+
+    std::string cur = "не обрано";
+    std::map<long long, long long>::iterator it = relayTargets().find(adminId);
+    if (it != relayTargets().end()) cur = relayTitle(it->second);
+    tgSendKb(token, privChatId, "📨 Куди пересилати твої повідомлення?\nЗараз: " + cur, kbJson(rows));
+}
+
+static void handleRelayCallback(const std::string& token, const std::string& chunk, size_t cbPos) {
+    const std::string idPat = "\"callback_query\":{\"id\":\"";
+    std::string cbId = readJsonString(chunk, cbPos + idPat.size() - 1);
+
+    Member from;
+    if (!parseUserAt(chunk, cbPos, from)) { tgAnswerCb(token, cbId, ""); return; }
+    if (!isAdminUsername(from.username)) { tgAnswerCb(token, cbId, "⛔ Лише для адміністратора"); return; }
+
+    const std::string chatPat = "\"chat\":{\"id\":";
+    size_t cp = chunk.find(chatPat, cbPos);
+    size_t mp = findKey(chunk, "message_id", cbPos);
+    size_t dp = chunk.rfind("\"data\":\"");
+    if (cp == std::string::npos || mp == std::string::npos || dp == std::string::npos || dp < cbPos) {
+        tgAnswerCb(token, cbId, "");
+        return;
+    }
+    long long chatId = std::strtoll(chunk.c_str() + cp + chatPat.size(), nullptr, 10);
+    long long msgId = std::strtoll(chunk.c_str() + mp, nullptr, 10);
+    std::string data = readJsonString(chunk, dp + 7);
+    tgAnswerCb(token, cbId, "");
+    if (!startsWith(data, "rl|")) return;
+
+    const int n = std::atoi(data.c_str() + 3);
+    const int cnt = (int)(sizeof(RELAY_CHATS) / sizeof(RELAY_CHATS[0]));
+    const std::string emptyKb = kbJson(std::vector<BtnRow>());
+    if (n == 0) {
+        relayTargets().erase(from.id);
+        tgEditKb(token, chatId, msgId, "🚫 Пересилання вимкнено.", emptyKb);
+    } else if (n >= 1 && n <= cnt) {
+        relayTargets()[from.id] = RELAY_CHATS[n - 1].id;
+        tgEditKb(token, chatId, msgId,
+                 std::string("✅ Обрано: ") + RELAY_CHATS[n - 1].title +
+                 "\nТепер усе, що ти напишеш мені тут, я надішлю в цей чат.\nЗмінити чат — напиши «чат».", emptyKb);
+    }
+}
+
+// ======================= Ігнор (бан) користувачів =======================
+// У файлі ignored.txt лежать id та/або ніки (малими літерами), по одному в рядок. Діє в усіх чатах.
+static std::set<std::string> loadIgnored(const std::string& dataDir) {
+    std::set<std::string> s;
+    std::ifstream f(dataPath(dataDir, "ignored.txt").c_str());
+    std::string line;
+    while (std::getline(f, line)) {
+        line = trim(line);
+        if (!line.empty()) s.insert(line);
+    }
+    return s;
+}
+
+static void saveIgnored(const std::string& dataDir, const std::set<std::string>& s) {
+    std::ofstream f(dataPath(dataDir, "ignored.txt").c_str(), std::ios::trunc);
+    for (std::set<std::string>::const_iterator it = s.begin(); it != s.end(); ++it) f << *it << "\n";
+}
+
+static bool isIgnored(const std::string& dataDir, const Member& m) {
+    if (isAdminUsername(m.username)) return false;      // адмінів ігнорувати не можна
+    std::set<std::string> s = loadIgnored(dataDir);
+    if (s.empty()) return false;
+    if (s.count(std::to_string(m.id))) return true;
+    return !m.username.empty() && s.count(toLowerUa(m.username)) > 0;
+}
+
+// ban=true — додати в ігнор, false — зняти. Повертає текст відповіді.
+static std::string setIgnored(const std::string& dataDir, const std::string& membersPath,
+                              const std::string& nickLow, bool ban) {
+    std::vector<Member> members = loadMembers(membersPath);
+    const Member* f = findMember(members, nickLow);
+    if (isAdminUsername(nickLow) || (f && isAdminUsername(f->username)))
+        return "⛔ Адміністратора ігнорувати не можна.";
+
+    std::vector<std::string> keys;
+    std::string shown;
+    if (f) {
+        keys.push_back(std::to_string(f->id));
+        if (!f->username.empty()) keys.push_back(toLowerUa(f->username));
+        shown = nameOf(members, f->id);
+    } else {
+        keys.push_back(nickLow);
+        shown = "@" + nickLow;
+    }
+    std::set<std::string> s = loadIgnored(dataDir);
+    for (size_t i = 0; i < keys.size(); ++i) {
+        if (ban) s.insert(keys[i]); else s.erase(keys[i]);
+    }
+    saveIgnored(dataDir, s);
+    return ban ? "🙈 Тепер я ігнорую: " + shown + "\nЗняти: розбан @нік"
+               : "👀 Знову слухаю: " + shown;
+}
+
 // Чи є path окремим змонтованим томом (Linux: дивимось /proc/mounts).
 // Без тому файли лежать у контейнері й зникають при кожному деплої.
 static bool isMountPoint(const std::string& path) {
@@ -2277,7 +2400,12 @@ int main() {
                 // Натискання inline-кнопки (вибір дати дедлайну)
                 size_t cbPos = chunk.find("\"callback_query\":{");
                 if (cbPos != std::string::npos) {
-                    handleDeadlineCallback(token, dataDir, allowedChats, chunk, cbPos);
+                    Member cbu;
+                    if (chunk.find("\"data\":\"rl|") != std::string::npos)
+                        handleRelayCallback(token, chunk, cbPos);
+                    else if (parseUserAt(chunk, cbPos, cbu) && isIgnored(dataDir, cbu)) { /* ігноруємо */ }
+                    else
+                        handleDeadlineCallback(token, dataDir, allowedChats, chunk, cbPos);
                     continue;
                 }
             }
@@ -2296,6 +2424,27 @@ int main() {
             std::string msgText = readJsonString(chunk, textPos + 7);
             if (msgText.empty()) continue;
 
+            // --- Приватний чат з ботом: адмін обирає чат і пише — бот пересилає туди текст ---
+            if (chatId > 0) {
+                Member ps;
+                if (parseUserAt(chunk, msgPos, ps) && isAdminUsername(ps.username)) {
+                    ParsedMsg ppm = parseMsg(msgText);
+                    if (ppm.low.size() == 1 && (ppm.low[0] == "чат" || ppm.low[0] == "chat" || ppm.low[0] == "куди")) {
+                        showRelayMenu(token, chatId, ps.id);
+                        continue;
+                    }
+                    std::map<long long, long long>::iterator rt = relayTargets().find(ps.id);
+                    if (rt != relayTargets().end() && msgText[0] != '/') {
+                        if (sendMessage(token, rt->second, msgText))
+                            sendMessage(token, chatId, "✅ Надіслано в " + relayTitle(rt->second));
+                        else
+                            sendMessage(token, chatId, "❌ Не вдалося надіслати в " + relayTitle(rt->second) +
+                                                       " (перевір, що бот є в цьому чаті).");
+                        continue;
+                    }
+                }
+            }
+
             if (!allowedChats.empty() && allowedChats.find(chatId) == allowedChats.end()) {
                 std::cout << "⛔ Чат " << chatId << " не в списку дозволених" << std::endl;
                 continue;
@@ -2304,6 +2453,15 @@ int main() {
             if (chatId != activeChatForCron) {
                 activeChatForCron = chatId;
                 writeTextFile(activeChatFile, std::to_string(chatId));
+            }
+
+            {
+                // Ігнорованих користувачів бот не чує взагалі
+                Member igs;
+                if (parseUserAt(chunk, msgPos, igs) && isIgnored(dataDir, igs)) {
+                    std::cout << "🙈 Ігнорую повідомлення від " << igs.id << std::endl;
+                    continue;
+                }
             }
 
             std::cout << "📩 Отримано: " << msgText << std::endl;
@@ -2444,6 +2602,29 @@ int main() {
                         refreshPencilTopFile(dataDir, chatId, pencilPath, membersPath);
                         sendMessage(token, chatId, "✏️ Адмін встановив олівець " + nameOf(members, f->id) +
                                                    ": " + std::to_string(cm) + " см");
+                    }
+                }
+            }
+            else if (w0 == "ігнор" || w0 == "ігнорувати" || w0 == "бан" || w0 == "забанити" ||
+                     w0 == "розбан" || w0 == "розбанити" || w0 == "розігнорувати" ||
+                     (w0 == "зняти" && pm.low.size() > 1 && startsWith(pm.low[1], "ігнор"))) {
+                // Тільки адмін:  ігнор @нік | бан @нік   — бот перестає реагувати на людину
+                //                розбан @нік | зняти ігнор @нік — знову слухає
+                if (!hasSender || !isAdminUsername(sender.username)) {
+                    sendMessage(token, chatId, "⛔ Ця команда лише для адміністратора.");
+                } else {
+                    const bool unban = (w0 == "розбан" || w0 == "розбанити" || w0 == "розігнорувати" || w0 == "зняти");
+                    const size_t ti = (w0 == "зняти") ? 2 : 1;
+                    if (pm.low.size() <= ti) {
+                        std::set<std::string> ign = loadIgnored(dataDir);
+                        std::string list;
+                        for (std::set<std::string>::iterator it = ign.begin(); it != ign.end(); ++it)
+                            list += "• " + *it + "\n";
+                        sendMessage(token, chatId,
+                            "✍️ Формат (лише для адміна):\nігнор @нік — ігнорувати людину\nрозбан @нік — зняти ігнор\n\n" +
+                            (list.empty() ? std::string("Список ігнору порожній.") : "🙈 Зараз ігноруються (id / ніки):\n" + list));
+                    } else {
+                        sendMessage(token, chatId, setIgnored(dataDir, membersPath, pm.low[ti], !unban));
                     }
                 }
             }

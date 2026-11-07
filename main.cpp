@@ -2000,6 +2000,35 @@ static void handleDeadlineCallback(const std::string& token, const std::string& 
 }
 
 // ======================= Пересилання з пп бота в обраний чат =======================
+// Копіює будь-яке повідомлення (стікер, гіфку, фото, відео, голосове, файл тощо) в інший чат
+// без підпису «переслано від…» (Telegram copyMessage). Підписи до медіа зберігаються.
+static bool copyMessageTo(const std::string& token, long long toChat, long long fromChat, long long msgId) {
+    std::string resFile = tmpName("res_");
+    std::string cmd = "curl -s --max-time 30 -X POST \"https://api.telegram.org/bot" + token +
+                      "/copyMessage\" -F \"chat_id=" + std::to_string(toChat) +
+                      "\" -F \"from_chat_id=" + std::to_string(fromChat) +
+                      "\" -F \"message_id=" + std::to_string(msgId) + "\" > " + resFile;
+    system(cmd.c_str());
+    std::string res = readTextFile(resFile);
+    remove(resFile.c_str());
+    bool ok = contains(res, "\"ok\":true");
+    if (!ok) std::cerr << "⚠️ Не вдалося скопіювати повідомлення: " << res << std::endl;
+    return ok;
+}
+
+// Чи містить повідомлення (починаючи з msgPos) стікер, гіфку чи інше медіа
+static bool hasMediaPayload(const std::string& chunk, size_t msgPos) {
+    static const char* const keys[] = {
+        "\"sticker\":{", "\"animation\":{", "\"photo\":[", "\"video\":{",
+        "\"video_note\":{", "\"voice\":{", "\"audio\":{", "\"document\":{"
+    };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        size_t p = chunk.find(keys[i], msgPos);
+        if (p != std::string::npos) return true;
+    }
+    return false;
+}
+
 static std::map<long long, long long>& relayTargets() {   // id адміна -> id обраного чату
     static std::map<long long, long long> m;
     return m;
@@ -2418,6 +2447,27 @@ int main() {
             size_t chatPos = chunk.find(chatPat, msgPos);
             if (chatPos == std::string::npos) continue;
             long long chatId = std::strtoll(chunk.c_str() + chatPos + chatPat.size(), nullptr, 10);
+
+            // --- Пп з ботом: стікери, гіфки, фото, відео тощо від адміна -> копіюємо в обраний чат ---
+            if (chatId > 0 && chunk.find("\"reply_to_message\"") == std::string::npos &&
+                hasMediaPayload(chunk, msgPos)) {
+                Member ms;
+                if (parseUserAt(chunk, msgPos, ms) && isAdminUsername(ms.username)) {
+                    std::map<long long, long long>::iterator rt = relayTargets().find(ms.id);
+                    if (rt == relayTargets().end()) {
+                        sendMessage(token, chatId, "📨 Спочатку обери чат: напиши «чат» і натисни кнопку.");
+                    } else {
+                        size_t mp = findKey(chunk, "message_id", msgPos);
+                        long long mid = (mp != std::string::npos) ? std::strtoll(chunk.c_str() + mp, nullptr, 10) : 0;
+                        if (mid != 0 && copyMessageTo(token, rt->second, chatId, mid))
+                            sendMessage(token, chatId, "✅ Надіслано в " + relayTitle(rt->second));
+                        else
+                            sendMessage(token, chatId, "❌ Не вдалося надіслати в " + relayTitle(rt->second) +
+                                                       " (перевір, що бот є в цьому чаті).");
+                    }
+                    continue;
+                }
+            }
 
             // Текст повідомлення — останнє "text" у блоці (на випадок reply_to_message)
             size_t textPos = chunk.rfind("\"text\":\"");

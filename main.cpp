@@ -1915,7 +1915,8 @@ static void handleDeadlineCallback(const std::string& token, const std::string& 
     long long msgId = std::strtoll(chunk.c_str() + mp, nullptr, 10);
     std::string data = readJsonString(chunk, dp + 7);
 
-    if (!allowed.empty() && allowed.find(chatId) == allowed.end()) return;
+    if (!allowed.empty() && allowed.find(chatId) == allowed.end() &&
+        !(chatId > 0 && isAdminUsername(from.username))) return;
     if (!startsWith(data, "dl|")) { tgAnswerCb(token, cbId, ""); return; }
 
     std::vector<std::string> parts = splitBar(data, 3);
@@ -2445,12 +2446,18 @@ int main() {
                 }
             }
 
-            if (!allowedChats.empty() && allowedChats.find(chatId) == allowedChats.end()) {
+            // Адміни можуть користуватися всіма командами в пп з ботом, навіть якщо пп немає в списку дозволених
+            bool adminPrivate = false;
+            if (chatId > 0) {
+                Member ap;
+                adminPrivate = parseUserAt(chunk, msgPos, ap) && isAdminUsername(ap.username);
+            }
+            if (!adminPrivate && !allowedChats.empty() && allowedChats.find(chatId) == allowedChats.end()) {
                 std::cout << "⛔ Чат " << chatId << " не в списку дозволених" << std::endl;
                 continue;
             }
 
-            if (chatId != activeChatForCron) {
+            if (!adminPrivate && chatId != activeChatForCron) {   // пп адміна не стає чатом для розсилок
                 activeChatForCron = chatId;
                 writeTextFile(activeChatFile, std::to_string(chatId));
             }

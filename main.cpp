@@ -2434,6 +2434,12 @@ int main() {
                         showRelayMenu(token, chatId, ps.id);
                         continue;
                     }
+                    if (ppm.low.size() >= 1 && ppm.low[0] == "вимкнути" &&
+                        (ppm.low.size() == 1 || startsWith(ppm.low[1], "пересил"))) {
+                        relayTargets().erase(ps.id);
+                        sendMessage(token, chatId, "🚫 Пересилання вимкнено.");
+                        continue;
+                    }
                     std::map<long long, long long>::iterator rt = relayTargets().find(ps.id);
                     if (rt != relayTargets().end() && msgText[0] != '/') {
                         if (sendMessage(token, rt->second, msgText))
@@ -2634,6 +2640,15 @@ int main() {
                         sendMessage(token, chatId, setIgnored(dataDir, membersPath, pm.low[ti], !unban));
                     }
                 }
+            }
+            else if (w0 == "хелп2" || w0 == "help2" || ((w0 == "хелп" || w0 == "help") && pm.low.size() > 1 && pm.low[1] == "2")) {
+                sendMessage(token, chatId,
+                    "🛠 Додаткові команди (для адміністраторів):\n\n"
+                    "🙈 1. Ігнор @нік (або Бан @нік) — бот перестає реагувати на людину в усіх чатах;\n"
+                    "👀 2. Розбан @нік (або Зняти ігнор @нік) — знову слухати людину;\n"
+                    "📋 3. Ігнор — без ніка показує список тих, кого ігнорують;\n"
+                    "📨 4. Чат — (у приватному чаті з ботом) кнопки вибору чату: усе, що ти напишеш боту, він надішле в обраний чат як звичайне повідомлення;\n"
+                    "🚫 5. Вимкнути пересилання — зупинити пересилання (також є кнопка в меню «Чат»).");
             }
             else if (w0 == "сховище") {
                 sendMessage(token, chatId,

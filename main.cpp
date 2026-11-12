@@ -2043,6 +2043,26 @@ static void runPendingDeletes(const std::string& token) {
 static std::map<std::string, time_t>& recentLinks() { static std::map<std::string, time_t> m; return m; }
 static const int DEDUP_SEC = 180;
 
+// Один і той самий пост може мати різні посилання (/reel/ABC, /p/ABC, /reels/ABC, share-посилання, www/без www).
+// Тому порівнюємо за ідентифікатором поста, а не за текстом посилання.
+static std::string mediaPostId(const std::string& link, const std::string& source) {
+    if (source == "Instagram") {
+        std::string c = igShortcode(link);
+        if (!c.empty()) return "ig:" + c;
+    } else {
+        const char* const marks[] = { "/video/", "/photo/" };
+        for (int i = 0; i < 2; ++i) {
+            size_t p = link.find(marks[i]);
+            if (p == std::string::npos) continue;
+            p += std::strlen(marks[i]);
+            size_t e = p;
+            while (e < link.size() && std::isdigit((unsigned char)link[e])) ++e;
+            if (e > p) return "tt:" + link.substr(p, e - p);
+        }
+    }
+    return link;
+}
+
 static void processVideoLink(const std::string& token, long long chatId, long long msgId,
                              const std::string& url, const std::string& source, const std::string& who,
                              const std::string& cookies, bool deleteOriginal) {
@@ -2050,7 +2070,7 @@ static void processVideoLink(const std::string& token, long long chatId, long lo
     const std::string link = resolveUrl(url, source);
 
     // --- антидубль ---
-    const std::string dedupKey = std::to_string(chatId) + "|" + link;
+    const std::string dedupKey = std::to_string(chatId) + "|" + mediaPostId(link, source);
     {
         time_t nowT = time(nullptr);
         std::map<std::string, time_t>& rl = recentLinks();
@@ -2964,7 +2984,10 @@ int main() {
                 }
                 if (anchor != std::string::npos) {
                     size_t up = anchor;
-                    while ((up = chunk.find("\"url\":\"", up)) != std::string::npos) {
+                    // якщо після тексту йде блок reply_to_message — його посилання належать іншому повідомленню
+                    size_t replyPos = chunk.find("\"reply_to_message\"", anchor);
+                    const size_t scanEnd = (replyPos == std::string::npos) ? chunk.size() : replyPos;
+                    while ((up = chunk.find("\"url\":\"", up)) != std::string::npos && up < scanEnd) {
                         extraLinks += " " + readJsonString(chunk, up + 6);
                         up += 7;
                     }
@@ -3035,6 +3058,14 @@ int main() {
                     if (parseUserAt(chunk, msgPos, vs)) who = vs.name.empty() ? vs.username : vs.name;
                     size_t mp = findKey(chunk, "message_id", msgPos);
                     long long msgId = (mp != std::string::npos) ? std::strtoll(chunk.c_str() + mp, nullptr, 10) : 0;
+                    if (msgId != 0) {
+                        static std::set<std::pair<long long, long long> > seenMsgs;
+                        if (!seenMsgs.insert(std::make_pair(chatId, msgId)).second) {
+                            std::cout << "♻️ Повідомлення " << msgId << " уже оброблено, пропускаю" << std::endl;
+                            continue;
+                        }
+                        if (seenMsgs.size() > 5000) seenMsgs.clear();
+                    }
                     for (size_t li = 0; li < vLinks.size(); ++li)
                         processVideoLink(token, chatId, msgId, vLinks[li].url, vLinks[li].source, who, igCookies, deleteOriginal);
                     continue;

@@ -1873,6 +1873,11 @@ static int gatherInstagram(const std::string& url, const std::string& cookies, s
 }
 
 // ---------- Надсилання в Telegram ----------
+// Остання відповідь Telegram на завантаження: потрібна, щоб відрізнити «Telegram точно відмовив»
+// від «відповіді нема (таймаут), але файл міг дійти» — інакше надсилаємо дубль.
+static std::string& lastTgRes() { static std::string r; return r; }
+static bool tgDefinitelyFailed(const std::string& res) { return contains(res, "\"ok\":false"); }
+
 static bool tgUpload(const std::string& token, const std::string& method, const std::string& form,
                      int maxTimeSec, std::string& res) {
     std::string resFile = tmpName("res_");
@@ -1881,6 +1886,7 @@ static bool tgUpload(const std::string& token, const std::string& method, const 
     system(cmd.c_str());
     res = readTextFile(resFile);
     remove(resFile.c_str());
+    lastTgRes() = res;
     return contains(res, "\"ok\":true");
 }
 
@@ -1964,7 +1970,15 @@ static bool sendMediaGroup(const std::string& token, long long chatId,
 
 static bool sendOneMedia(const std::string& token, long long chatId, const PreparedMedia& m, const std::string& cap) {
     bool ok = m.isVideo ? sendVideo(token, chatId, m.file, cap) : sendPhoto(token, chatId, m.file, cap);
-    if (!ok) ok = sendDocumentFile(token, chatId, m.file, cap);
+    if (!ok) {
+        if (tgDefinitelyFailed(lastTgRes())) {
+            ok = sendDocumentFile(token, chatId, m.file, cap);   // Telegram справді відмовив — шлемо файлом
+        } else {
+            // таймаут/порожня відповідь: файл, скоріш за все, уже дійшов — повторно НЕ шлемо
+            std::cerr << "⚠️ Відповіді від Telegram немає, не дублюю відправку" << std::endl;
+            ok = true;
+        }
+    }
     return ok;
 }
 
@@ -1981,6 +1995,9 @@ static int sendPreparedMedia(const std::string& token, long long chatId,
         if (n == 1) {
             if (sendOneMedia(token, chatId, chunk[0], cap)) ++sent;
         } else if (sendMediaGroup(token, chatId, chunk, cap)) {
+            sent += (int)n;
+        } else if (!tgDefinitelyFailed(lastTgRes())) {
+            std::cerr << "⚠️ Відповіді від Telegram на альбом немає, не дублюю відправку" << std::endl;
             sent += (int)n;
         } else {
             for (size_t k = 0; k < n; ++k)
@@ -2021,15 +2038,35 @@ static void runPendingDeletes(const std::string& token) {
     }
 }
 
+// (чат|повне посилання) -> коли востаннє оброблялось. Те саме посилання в тому ж чаті
+// протягом DEDUP_SEC секунд ігноруємо (це той самий пост, а не нове прохання).
+static std::map<std::string, time_t>& recentLinks() { static std::map<std::string, time_t> m; return m; }
+static const int DEDUP_SEC = 180;
+
 static void processVideoLink(const std::string& token, long long chatId, long long msgId,
                              const std::string& url, const std::string& source, const std::string& who,
                              const std::string& cookies, bool deleteOriginal) {
+    // короткі посилання (vm.tiktok.com, instagram.com/share/...) -> повні
+    const std::string link = resolveUrl(url, source);
+
+    // --- антидубль ---
+    const std::string dedupKey = std::to_string(chatId) + "|" + link;
+    {
+        time_t nowT = time(nullptr);
+        std::map<std::string, time_t>& rl = recentLinks();
+        for (std::map<std::string, time_t>::iterator it = rl.begin(); it != rl.end(); ) {
+            if (it->second < nowT - DEDUP_SEC) rl.erase(it++); else ++it;
+        }
+        if (rl.count(dedupKey)) {
+            std::cout << "♻️ Дубль посилання, пропускаю: " << link << std::endl;
+            return;
+        }
+        rl[dedupKey] = nowT;
+    }
+
     // показуємо в чаті "надсилає…"
     execCurl("https://api.telegram.org/bot" + token + "/sendChatAction?chat_id=" +
              std::to_string(chatId) + "&action=upload_video", 10);
-
-    // короткі посилання (vm.tiktok.com, instagram.com/share/...) -> повні
-    const std::string link = resolveUrl(url, source);
     std::cout << "🎬 Качаю " << source << ": " << link << (link != url ? "  (розгорнуто з " + url + ")" : "") << std::endl;
 
     std::vector<std::string> trash;          // усі тимчасові файли — приберемо в кінці
@@ -2046,6 +2083,7 @@ static void processVideoLink(const std::string& token, long long chatId, long lo
         else if (source == "Instagram")
             msg += "\nПідказка: можливо, застарів cookies.txt (IG_COOKIES) або пост приватний.";
         sendMessage(token, chatId, msg);
+        recentLinks().erase(dedupKey);   // не вийшло — дозволяємо спробувати ще раз
     } else {
         int photos = 0, videos = 0;
         for (size_t i = 0; i < media.size(); ++i) { if (media[i].isVideo) ++videos; else ++photos; }
@@ -2064,6 +2102,7 @@ static void processVideoLink(const std::string& token, long long chatId, long lo
         int sent = sendPreparedMedia(token, chatId, media, cap);
         if (sent == 0) {
             sendMessage(token, chatId, "⚠️ Файли завантажено, але Telegram їх не прийняв.");
+            recentLinks().erase(dedupKey);
         } else if (photos == 0 && deleteOriginal && msgId != 0) {
             // ТІЛЬКИ ВІДЕО: повідомлення з посиланням видалиться через DELETE_LINK_AFTER_SEC секунд.
             // Якщо є хоч одне фото — посилання НЕ видаляємо.

@@ -200,11 +200,54 @@ struct ParsedMsg {
     std::string clean;              // low через пробіл
 };
 
+// ---- Адміністратори: список лежить у файлі admins.txt (ніки малими літерами, по одному в рядок). ----
+// ADMIN_USERNAMES — лише початкові адміни (записуються у файл при першому запуску).
+// Власник (OWNER_USERNAME) завжди адмін, його не можна позбавити прав, і лише він змінює список.
+static const char* const OWNER_USERNAME = "ostapuuu";
+
+static std::set<std::string>& adminSet() { static std::set<std::string> s; return s; }
+static std::string& adminsFilePath() { static std::string p; return p; }
+
+static bool isOwnerUsername(const std::string& username) {
+    return !username.empty() && toLowerUa(username) == OWNER_USERNAME;
+}
+
+static bool saveAdmins() {
+    if (adminsFilePath().empty()) return false;
+    std::ofstream f(adminsFilePath().c_str(), std::ios::trunc);
+    if (!f.is_open()) return false;
+    for (std::set<std::string>::const_iterator it = adminSet().begin(); it != adminSet().end(); ++it)
+        f << *it << "\n";
+    f.flush();
+    return f.good();
+}
+
+static void loadAdmins() {
+    adminSet().clear();
+    bool exists = false;
+    {
+        std::ifstream f(adminsFilePath().c_str());
+        if (f.is_open()) {
+            exists = true;
+            std::string line;
+            while (std::getline(f, line)) {
+                line = toLowerUa(trim(line));
+                if (!line.empty()) adminSet().insert(line);
+            }
+        }
+    }
+    if (!exists)
+        for (size_t i = 0; i < sizeof(ADMIN_USERNAMES) / sizeof(ADMIN_USERNAMES[0]); ++i)
+            adminSet().insert(ADMIN_USERNAMES[i]);
+    adminSet().insert(OWNER_USERNAME);
+    if (!exists) saveAdmins();
+}
+
 static bool isAdminUsername(const std::string& username) {
     const std::string u = toLowerUa(username);
-    for (size_t i = 0; i < sizeof(ADMIN_USERNAMES) / sizeof(ADMIN_USERNAMES[0]); ++i)
-        if (u == ADMIN_USERNAMES[i]) return true;
-    return false;
+    if (u.empty()) return false;
+    if (u == OWNER_USERNAME) return true;
+    return adminSet().count(u) > 0;
 }
 
 static std::string stripPunct(const std::string& w) {
@@ -2757,6 +2800,9 @@ int main() {
         std::cout << "💾 '" << dataDir << "' — окремий том, дані переживуть деплой" << std::endl;
     }
     std::string activeChatFile = dataDir.empty() ? "active_chat.txt" : dataDir + "/active_chat.txt";
+    adminsFilePath() = dataPath(dataDir, "admins.txt");
+    loadAdmins();
+    std::cout << "👑 Адмінів: " << adminSet().size() << " (файл " << adminsFilePath() << ")" << std::endl;
 
     // --- Створюємо файли даних при старті, якщо їх ще немає; наявні НЕ чіпаємо (дані беруться звідти) ---
     {
@@ -3198,6 +3244,65 @@ int main() {
                     }
                 }
             }
+            else if (((w0 == "дати" || w0 == "видати" || w0 == "надати" ||
+                       w0 == "забрати" || w0 == "зняти" || w0 == "відняти") &&
+                      pm.low.size() > 1 && startsWith(pm.low[1], "адмін")) ||
+                     (w0 == "адміни" && hasSender && isOwnerUsername(sender.username))) {
+                // Лише власник бота:
+                //   дати адмінку @нік      — зробити адміністратором
+                //   забрати адмінку @нік   — забрати права адміністратора
+                //   адміни                 — показати список адміністраторів
+                if (!hasSender || !isOwnerUsername(sender.username)) {
+                    sendMessage(token, chatId, "⛔ Керувати адмінами може лише власник бота.");
+                } else if (w0 == "адміни" || pm.low.size() <= 2) {
+                    std::string list;
+                    for (std::set<std::string>::iterator it = adminSet().begin(); it != adminSet().end(); ++it)
+                        list += (*it == OWNER_USERNAME ? "👑 @" : "• @") + *it + "\n";
+                    sendMessage(token, chatId,
+                        "✍️ Формат (лише для власника):\n"
+                        "дати адмінку @нік — призначити адміна\n"
+                        "забрати адмінку @нік — забрати права\n\n"
+                        "🛡 Зараз адміни:\n" + list);
+                } else {
+                    const bool grant = (w0 == "дати" || w0 == "видати" || w0 == "надати");
+                    std::vector<Member> members = loadMembers(membersPath);
+                    const Member* f = findMember(members, pm.low[2]);
+                    std::string nick = f ? toLowerUa(f->username) : pm.low[2];
+                    bool nickOk = !nick.empty() && nick.size() <= 32;
+                    for (size_t i = 0; nickOk && i < nick.size(); ++i) {
+                        const char c = nick[i];
+                        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) nickOk = false;
+                    }
+                    if (!nickOk) {
+                        sendMessage(token, chatId, "⚠️ Вкажи нік у Telegram, напр.: дати адмінку @username");
+                    } else if (nick == OWNER_USERNAME) {
+                        sendMessage(token, chatId, grant ? "👑 Власник і так має всі права."
+                                                         : "⛔ У власника не можна забрати адмінку.");
+                    } else if (grant) {
+                        if (adminSet().count(nick)) {
+                            sendMessage(token, chatId, "ℹ️ @" + nick + " уже адмін.");
+                        } else {
+                            adminSet().insert(nick);
+                            if (saveAdmins())
+                                sendMessage(token, chatId, "✅ @" + nick + " тепер адміністратор.");
+                            else
+                                sendMessage(token, chatId, "⚠️ @" + nick + " став адміном, але не вдалося зберегти у файл "
+                                                           "(перевір DATA_DIR / том) — після рестарту право зникне.");
+                        }
+                    } else {
+                        if (!adminSet().count(nick)) {
+                            sendMessage(token, chatId, "ℹ️ @" + nick + " і не був адміном.");
+                        } else {
+                            adminSet().erase(nick);
+                            if (saveAdmins())
+                                sendMessage(token, chatId, "🗑 @" + nick + " більше не адміністратор.");
+                            else
+                                sendMessage(token, chatId, "⚠️ Права в @" + nick + " забрано, але не вдалося зберегти у файл "
+                                                           "(перевір DATA_DIR / том) — після рестарту вони повернуться.");
+                        }
+                    }
+                }
+            }
             else if (w0 == "ігнор" || w0 == "ігнорувати" || w0 == "бан" || w0 == "забанити" ||
                      w0 == "розбан" || w0 == "розбанити" || w0 == "розігнорувати" ||
                      (w0 == "зняти" && pm.low.size() > 1 && startsWith(pm.low[1], "ігнор"))) {
@@ -3229,7 +3334,8 @@ int main() {
                     "📋 3. Ігнор — без ніка показує список тих, кого ігнорують;\n"
                     "📨 4. Чат — (у приватному чаті з ботом) кнопки вибору чату: усе, що ти напишеш боту, він надішле в обраний чат як звичайне повідомлення;\n"
                     "📨 5. Змінити олівець @нік 25 — встановити точний розмір;\n"
-                    "🚫 6. Вимкнути пересилання — зупинити пересилання (також є кнопка в меню «Чат»).");
+                    "🚫 6. Вимкнути пересилання — зупинити пересилання (також є кнопка в меню «Чат»);\n"
+                    "👑 7. Дати адмінку @нік / Забрати адмінку @нік / Адміни — керування адмінами (лише власник бота).");
             }
             else if (w0 == "сховище") {
                 sendMessage(token, chatId,

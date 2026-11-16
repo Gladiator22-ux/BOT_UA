@@ -72,7 +72,8 @@ static const DistanceLink DISTANCE_LINKS[] = {
     { "ООП",                 "https://us05web.zoom.us/j/83724962660?pwd=djhuQlVhdUNlY2pqYlRUZWpMQ0xxZz09" },
     { "Теорія ймовірностей", "https://meet.google.com/nhu-dbdk-pcz" },
     { "Методи прийняття рішень", "https://us05web.zoom.us/j/4018092691?pwd=Tm8vR1RCemNsZDdJUzFpalNqR0w5UT09" },
-    { "Технології розробки ігрових систем", "https://us05web.zoom.us/j/9843417032?pwd=K0wzL1hGWmNrWlVkTURMb3phb2pNUT09" }
+    { "Технології розробки ігрових систем", "https://us05web.zoom.us/j/9843417032?pwd=K0wzL1hGWmNrWlVkTURMb3phb2pNUT09" },
+    { "Силабус до навчального процесу ІСТ", "https://comp-sc.cnu.edu.ua/components-126-bachelor-2025/" }
 };
 // ======================= Допоміжні функції =======================
 static std::string trim(const std::string& s) {

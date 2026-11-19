@@ -2,9 +2,11 @@ FROM debian:bookworm-slim
 
 # g++ — зібрати бота, curl — запити до Telegram/погоди,
 # ffmpeg + python3 + yt-dlp — завантаження відео з TikTok/Instagram, tzdata — для змінної TZ
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        g++ curl ca-certificates ffmpeg python3 python3-pip tzdata \
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv ffmpeg curl ca-certificates \
+    && python3 -m venv /opt/venv \
+    && /opt/venv/bin/pip install -U yt-dlp gallery-dl curl_cffi \
     && rm -rf /var/lib/apt/lists/*
+ENV PATH="/opt/venv/bin:${PATH}"
 
 # yt-dlp з curl-cffi: імітація браузера, без якої TikTok часто повертає "Unexpected response"
 RUN pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default,curl-cffi]"

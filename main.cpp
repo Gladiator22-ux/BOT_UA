@@ -1627,8 +1627,15 @@ static void fetchInstagramItems(const std::string& url, const std::string& cooki
     if (!cookies.empty()) cmd += "--cookies \"" + cookies + "\" ";
     cmd += "\"" + url + "\"";
     std::string lastErr;
-    parseMediaLines(runAndRead(cmd), out, &lastErr);
-    if (out.empty() && !lastErr.empty()) err = lastErr;
+    std::string raw = runAndRead(cmd);
+    parseMediaLines(raw, out, &lastErr);
+    if (out.empty() && lastErr.empty()) lastErr = shortText(lastLine(raw), 200);
+    if (out.empty()) {
+        std::cerr << "❌ gallery-dl: " << (trim(raw).empty() ? std::string("(порожній вивід — gallery-dl не встановлений або не відповів)")
+                                                              : shortText(raw, 500)) << std::endl;
+        if (trim(lastErr).empty()) lastErr = "gallery-dl нічого не повернув (перевір, що він встановлений і заданий IG_COOKIES)";
+        err = lastErr;
+    }
 }
 
 static std::string igShortcode(const std::string& url) {
@@ -1907,11 +1914,13 @@ static int gatherInstagram(const std::string& url, const std::string& cookies, s
     std::cout << "🖼 Дивлюсь вміст поста Instagram через gallery-dl" << std::endl;
     fetchInstagramItems(url, cookies, items, gErr);
     if (items.empty() && !reel) {
-        if (tryYtdlpVideo(url, cookies, false, trash, out, err)) return 1;   // пост з одним відео
+        std::string e2;
+        if (tryYtdlpVideo(url, cookies, false, trash, out, e2)) return 1;   // пост з одним відео
+        if (!contains(e2, "no video")) err = e2;   // для фото-постів ця помилка нічого не означає
     }
     if (items.empty()) fetchInstagramEmbed(url, items);                      // без cookies: хоча б перший елемент
     if (items.empty()) {
-        if (!gErr.empty()) err += "\n" + gErr;
+        if (!gErr.empty()) err = gErr;             // показуємо причину від gallery-dl
         return 0;
     }
     return downloadItems(items, trash, out, err);
@@ -1922,6 +1931,18 @@ static int gatherInstagram(const std::string& url, const std::string& cookies, s
 // від «відповіді нема (таймаут), але файл міг дійти» — інакше надсилаємо дубль.
 static std::string& lastTgRes() { static std::string r; return r; }
 static bool tgDefinitelyFailed(const std::string& res) { return contains(res, "\"ok\":false"); }
+
+// Режим «усе файлом»: SEND_AS_FILE = "1" (усе файлом) або "ig" (лише Instagram)
+static std::string g_asFileMode;   // "", "1" або "ig"
+static bool g_asFile = false;      // для поточного посилання
+
+// Правильне ім'я файлу для завантаження (без нього файл прийде як mi_123.img)
+static std::string uploadName(const std::string& file, size_t idx) {
+    std::string n = "media_" + std::to_string(idx + 1);
+    if (file.size() >= 4 && file.compare(file.size() - 4, 4, ".mp4") == 0) return n + ".mp4";
+    std::string k = sniffKind(file);
+    return n + "." + (k == "other" ? "jpg" : k);
+}
 
 static bool tgUpload(const std::string& token, const std::string& method, const std::string& form,
                      int maxTimeSec, std::string& res) {
@@ -1965,8 +1986,8 @@ static bool sendDocumentFile(const std::string& token, long long chatId, const s
     writeTextFile(capFile, caption);
     std::string res;
     bool ok = tgUpload(token, "sendDocument",
-                       "-F \"chat_id=" + std::to_string(chatId) + "\" -F \"document=@" + file +
-                       "\" -F \"caption=<" + capFile + "\"", 300, res);
+                       "-F \"chat_id=" + std::to_string(chatId) + "\" -F \"document=@" + file + ";filename=" +
+                       uploadName(file, 0) + "\" -F \"caption=<" + capFile + "\"", 300, res);
     remove(capFile.c_str());
     if (!ok) std::cerr << "⚠️ Не вдалося надіслати файл: " << res << std::endl;
     return ok;
@@ -1994,9 +2015,9 @@ static bool sendMediaGroup(const std::string& token, long long chatId,
     std::string media = "[";
     for (size_t i = 0; i < items.size(); ++i) {
         if (i) media += ",";
-        media += std::string("{\"type\":\"") + (items[i].isVideo ? "video" : "photo") + "\",\"media\":\"attach://p" +
-                 std::to_string(i) + "\"";
-        if (items[i].isVideo) media += ",\"supports_streaming\":true";
+        media += std::string("{\"type\":\"") + (g_asFile ? "document" : (items[i].isVideo ? "video" : "photo")) +
+                 "\",\"media\":\"attach://p" + std::to_string(i) + "\"";
+        if (items[i].isVideo && !g_asFile) media += ",\"supports_streaming\":true";
         if (i == 0 && !caption.empty()) media += ",\"caption\":\"" + jsonEscape(caption) + "\"";
         media += "}";
     }
@@ -2005,7 +2026,7 @@ static bool sendMediaGroup(const std::string& token, long long chatId,
 
     std::string form = "-F \"chat_id=" + std::to_string(chatId) + "\" -F \"media=<" + mediaFile + "\"";
     for (size_t i = 0; i < items.size(); ++i)
-        form += " -F \"p" + std::to_string(i) + "=@" + items[i].file + "\"";
+        form += " -F \"p" + std::to_string(i) + "=@" + items[i].file + ";filename=" + uploadName(items[i].file, i) + "\"";
     std::string res;
     bool ok = tgUpload(token, "sendMediaGroup", form, 120 + 60 * (int)items.size(), res);
     remove(mediaFile.c_str());
@@ -2014,9 +2035,12 @@ static bool sendMediaGroup(const std::string& token, long long chatId,
 }
 
 static bool sendOneMedia(const std::string& token, long long chatId, const PreparedMedia& m, const std::string& cap) {
-    bool ok = m.isVideo ? sendVideo(token, chatId, m.file, cap) : sendPhoto(token, chatId, m.file, cap);
+    bool ok = g_asFile ? sendDocumentFile(token, chatId, m.file, cap)
+                       : (m.isVideo ? sendVideo(token, chatId, m.file, cap) : sendPhoto(token, chatId, m.file, cap));
     if (!ok) {
         if (tgDefinitelyFailed(lastTgRes())) {
+            if (g_asFile) return false;                          // документом уже пробували — дубль не шлемо
+            // Telegram справді відмовив — шлемо файлом
             ok = sendDocumentFile(token, chatId, m.file, cap);   // Telegram справді відмовив — шлемо файлом
         } else {
             // таймаут/порожня відповідь: файл, скоріш за все, уже дійшов — повторно НЕ шлемо
@@ -2130,8 +2154,9 @@ static void processVideoLink(const std::string& token, long long chatId, long lo
     }
 
     // показуємо в чаті "надсилає…"
+    g_asFile = (g_asFileMode == "1") || (g_asFileMode == "ig" && source == "Instagram");
     execCurl("https://api.telegram.org/bot" + token + "/sendChatAction?chat_id=" +
-             std::to_string(chatId) + "&action=upload_video", 10);
+             std::to_string(chatId) + "&action=" + (g_asFile ? "upload_document" : "upload_video"), 10);
     std::cout << "🎬 Качаю " << source << ": " << link << (link != url ? "  (розгорнуто з " + url + ")" : "") << std::endl;
 
     std::vector<std::string> trash;          // усі тимчасові файли — приберемо в кінці
@@ -2733,6 +2758,7 @@ int main() {
     // (за замовчуванням ВВІМКНЕНО; вимкнути: VIDEO_DELETE_ORIGINAL=0). Стосується лише відео, не фото.
     const std::string igCookies = getEnv("IG_COOKIES");
     const bool deleteOriginal = (getEnv("VIDEO_DELETE_ORIGINAL") != "0");
+    g_asFileMode = toLowerUa(getEnv("SEND_AS_FILE"));   // "", "1" (усе файлом) або "ig" (лише Instagram)
 
     std::set<long long> allowedChats;
     {

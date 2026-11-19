@@ -1621,9 +1621,10 @@ static void fetchInstagramItems(const std::string& url, const std::string& cooki
                                 std::vector<MediaItem>& out, std::string& err) {
     std::string cmd;
 #ifndef _WIN32
-    cmd = "timeout 120 ";
+    cmd = "timeout 60 ";
 #endif
-    cmd += "gallery-dl -g ";
+    // -R 1 і sleep-429=0: при 429 (Instagram обмежив IP) не чекаємо хвилинами, а одразу йдемо до запасного варіанта
+    cmd += "gallery-dl -R 1 -o sleep-429=0 -g ";
     if (!cookies.empty()) cmd += "--cookies \"" + cookies + "\" ";
     cmd += "\"" + url + "\"";
     std::string lastErr;
@@ -1634,6 +1635,8 @@ static void fetchInstagramItems(const std::string& url, const std::string& cooki
         std::cerr << "❌ gallery-dl: " << (trim(raw).empty() ? std::string("(порожній вивід — gallery-dl не встановлений або не відповів)")
                                                               : shortText(raw, 500)) << std::endl;
         if (trim(lastErr).empty()) lastErr = "gallery-dl нічого не повернув (перевір, що він встановлений і заданий IG_COOKIES)";
+        if (contains(raw, "429") || contains(raw, "Too Many Requests"))
+            lastErr = "Instagram тимчасово обмежив запити з IP сервера (429). Допомагає cookies.txt (IG_COOKIES) або проксі.";
         err = lastErr;
     }
 }

@@ -17,4 +17,4 @@ COPY main.cpp .
 RUN g++ -std=c++11 -O2 -o bot main.cpp
 
 # yt-dlp і gallery-dl оновлюємо при кожному старті (TikTok/Instagram часто міняють захист)
-CMD ["sh", "-c", "pip install --no-cache-dir -U 'yt-dlp[default,curl-cffi]' gallery-dl > /dev/null 2>&1 || true; exec ./bot"]
+CMD ["sh", "-c", "[ -f /secrets/cookies.txt ] && cp /secrets/cookies.txt /data/cookies.txt; pip install --no-cache-dir -U 'yt-dlp[default,curl-cffi]' gallery-dl > /dev/null 2>&1 || true; exec ./bot"]

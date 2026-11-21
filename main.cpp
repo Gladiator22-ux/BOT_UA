@@ -54,6 +54,7 @@ static const int         GREET_MIN  = 30;  // ранкове привітанн�
 // Адміністратори: ніки в Telegram БЕЗ @ і ЗАВЖДИ малими літерами.
 static const char* const ADMIN_USERNAMES[] = { "ostapuuu", "notyourjo4" };
 static const int         DELETE_LINK_AFTER_SEC = 10;  // через скільки секунд видаляти повідомлення з посиланням на відео
+static const int         DELETE_ERROR_AFTER_SEC = 15; // через скільки секунд бот сам видаляє своє повідомлення про помилку завантаження
 
 // ======================= Чати для пересилання з приватного чату бота =======================
 // Адміністратор пише боту в пп команду «чат», обирає кнопкою чат — і все, що він далі напише боту,
@@ -122,6 +123,13 @@ static bool contains(const std::string& s, const std::string& part) {
     return s.find(part) != std::string::npos;
 }
 
+static bool allDigits(const std::string& s) {
+    if (s.empty()) return false;
+    for (size_t i = 0; i < s.size(); ++i)
+        if (!std::isdigit((unsigned char)s[i])) return false;
+    return true;
+}
+
 // ======================= curl =======================
 static std::string execCurl(const std::string& url, int maxTimeSec = 30) {
     std::string tmp = tmpName("curl_");
@@ -132,7 +140,9 @@ static std::string execCurl(const std::string& url, int maxTimeSec = 30) {
     return res;
 }
 
-static bool sendMessage(const std::string& token, long long chatId, const std::string& text) {
+// Те саме, що sendMessage, але повертає ще й message_id надісланого повідомлення (0, якщо не вдалося дістати)
+static bool sendMessageGetId(const std::string& token, long long chatId, const std::string& text, long long& msgId) {
+    msgId = 0;
     std::string msgFile = tmpName("msg_");
     std::string resFile = tmpName("res_");
     writeTextFile(msgFile, text);
@@ -148,7 +158,16 @@ static bool sendMessage(const std::string& token, long long chatId, const std::s
 
     bool ok = contains(res, "\"ok\":true");
     if (!ok) std::cerr << "⚠️ Не вдалося надіслати повідомлення: " << res << std::endl;
+    else {
+        size_t p = res.find("\"message_id\":");
+        if (p != std::string::npos) msgId = std::strtoll(res.c_str() + p + 13, nullptr, 10);
+    }
     return ok;
+}
+
+static bool sendMessage(const std::string& token, long long chatId, const std::string& text) {
+    long long ignored = 0;
+    return sendMessageGetId(token, chatId, text, ignored);
 }
 
 // ======================= UTF-8 / нижній регістр =======================
@@ -1090,9 +1109,11 @@ static std::string buildCharge() {
 static const int  PENCIL_MAX_GAIN     = 10;   // максимум +10 см
 static const int  PENCIL_MAX_LOSS     = 5;    // максимум -5 см
 
+// tries — додаткові спроби, які видав власник бота (витрачаються, коли безкоштовна спроба на сьогодні вже була).
+// Файл: id|см|остання_дата|спроби  (старі рядки без 4-го поля читаються як 0 спроб)
 struct Pencil {
-    long long id; int cm; std::string lastDate;
-    Pencil() : id(0), cm(0) {}
+    long long id; int cm; std::string lastDate; int tries;
+    Pencil() : id(0), cm(0), tries(0) {}
 };
 
 static std::vector<Pencil> loadPencils(const std::string& path) {
@@ -1102,12 +1123,13 @@ static std::vector<Pencil> loadPencils(const std::string& path) {
     while (std::getline(f, line)) {
         line = trim(line);
         if (line.empty()) continue;
-        std::vector<std::string> p = splitBar(line, 3);
+        std::vector<std::string> p = splitBar(line, 4);
         if (p.size() < 2) continue;
         Pencil x;
         x.id = std::strtoll(p[0].c_str(), nullptr, 10);
         x.cm = std::atoi(p[1].c_str());
         x.lastDate = p.size() > 2 ? p[2] : "";
+        x.tries = p.size() > 3 ? std::max(0, std::atoi(p[3].c_str())) : 0;
         v.push_back(x);
     }
     return v;
@@ -1117,7 +1139,7 @@ static bool savePencils(const std::string& path, const std::vector<Pencil>& v) {
     std::ofstream f(path.c_str(), std::ios::trunc);
     if (!f.is_open()) return false;
     for (size_t i = 0; i < v.size(); ++i)
-        f << v[i].id << "|" << v[i].cm << "|" << v[i].lastDate << "\n";
+        f << v[i].id << "|" << v[i].cm << "|" << v[i].lastDate << "|" << v[i].tries << "\n";
     f.flush();
     return f.good();
 }
@@ -1130,9 +1152,14 @@ static std::string rollPencil(const std::string& path, long long id, const std::
     if (idx == v.size()) { Pencil n; n.id = id; v.push_back(n); }
     Pencil& p = v[idx];
 
-    if (p.lastDate == today) // змінити розмір можна лише раз на день
-        return "✏️ " + name + ", сьогодні ти вже міряв олівець. Зараз він " +
-               std::to_string(p.cm) + " см. Приходь завтра!";
+    bool usedBonus = false;
+    if (p.lastDate == today) {   // безкоштовна спроба на сьогодні вже була
+        if (p.tries <= 0)
+            return "✏️ " + name + ", сьогодні ти вже міряв олівець. Зараз він " +
+                   std::to_string(p.cm) + " см. Приходь завтра!";
+        --p.tries;               // є додаткова спроба від власника — витрачаємо її
+        usedBonus = true;
+    }
 
     int before = p.cm;
     // Зміна ЗАВЖДИ ≠ 0: або -5..-1, або +1..+10 (мінус не опустить нижче 0 см)
@@ -1144,6 +1171,7 @@ static std::string rollPencil(const std::string& path, long long id, const std::
     int real = p.cm - before;
     p.lastDate = today;
     int now = p.cm;
+    int triesLeft = p.tries;
     if (!savePencils(path, v))
         return "❌ Не вдалося зберегти олівець: немає доступу до сховища (перевір DATA_DIR / том).";
 
@@ -1151,7 +1179,12 @@ static std::string rollPencil(const std::string& path, long long id, const std::
     if (real > 0)      head = "📈 Олівець " + name + " виріс на +" + std::to_string(real) + " см!";
     else if (real < 0) head = "📉 Олівець " + name + " зменшився на " + std::to_string(-real) + " см...";
     else               head = "😐 Олівець " + name + " не змінився.";
-    return "✏️ " + head + "\nТепер він: " + std::to_string(now) + " см";
+    std::string res = "✏️ " + head + "\nТепер він: " + std::to_string(now) + " см";
+    if (usedBonus)
+        res += "\n🎟 Витрачено додаткову спробу. Залишилось: " + std::to_string(triesLeft);
+    else if (triesLeft > 0)
+        res += "\n🎟 Додаткових спроб: " + std::to_string(triesLeft) + " — напиши «Збільшити олівець» ще раз";
+    return res;
 }
 
 // Адмін: встановити точний розмір олівця будь-якому учаснику
@@ -1178,10 +1211,25 @@ static bool adjustPencil(const std::string& path, long long id, long long delta,
     return savePencils(path, v);
 }
 
+// Власник: додати (delta > 0) або забрати (delta < 0) додаткові спроби. Нижче 0 не опускається.
+static bool addPencilTries(const std::string& path, long long id, long long delta, long long& total) {
+    std::vector<Pencil> v = loadPencils(path);
+    size_t idx = v.size();
+    for (size_t i = 0; i < v.size(); ++i) if (v[i].id == id) { idx = i; break; }
+    if (idx == v.size()) { Pencil n; n.id = id; v.push_back(n); }
+    long long r = (long long)v[idx].tries + delta;
+    if (r < 0) r = 0;
+    if (r > 100000) r = 100000;
+    v[idx].tries = (int)r;
+    total = r;
+    return savePencils(path, v);
+}
+
 // ---- Олівці для тих, кого бот ще не знає (ніколи не писав у чаті) ----
 // Telegram не дає боту знайти людину за ніком, поки вона не з'явилась у чаті. Тому зміну записуємо
 // у файл pencil_pending_<чат>.txt (рядок: нік|дія|см, дія: s=встановити, a=додати, m=відняти)
 // і застосовуємо автоматично, коли ця людина вперше напише в чаті.
+// (дія t = додати додаткові спроби, їх видає лише власник)
 static std::string pencilPendingPath(const std::string& dataDir, long long chatId) {
     return dataPath(dataDir, "pencil_pending_" + std::to_string(chatId) + ".txt");
 }
@@ -1214,6 +1262,7 @@ static bool applyPencilPending(const std::string& pendingPath, const std::string
             if (p[1][0] == 's')      ok = setPencil(pencilPath, m.id, (int)cm);
             else if (p[1][0] == 'a') ok = adjustPencil(pencilPath, m.id, cm, tmp);
             else if (p[1][0] == 'm') ok = adjustPencil(pencilPath, m.id, -cm, tmp);
+            else if (p[1][0] == 't') ok = addPencilTries(pencilPath, m.id, cm, tmp);
             if (ok) applied = true; else keep.push_back(line);
         }
     }
@@ -1357,9 +1406,12 @@ static bool safeMediaUrl(const std::string& u) {
 // Приводить слово до вигляду https://host/path (без ?параметрів і #якорів).
 // Повертає false, якщо це не посилання на пост TikTok / Instagram.
 static bool classifyMediaUrl(std::string tok, std::string& clean, std::string& source) {
-    while (!tok.empty() && std::string(".,;:!?)>]}'\"").find(tok[tok.size() - 1]) != std::string::npos)
+    // прибираємо розділові знаки та не-ASCII символи (лапки «», …, емодзі), що прилипли до посилання
+    while (!tok.empty() && ((unsigned char)tok[tok.size() - 1] >= 0x80 ||
+                            std::string(".,;:!?)>]}'\"").find(tok[tok.size() - 1]) != std::string::npos))
         tok.erase(tok.size() - 1);
-    while (!tok.empty() && std::string("(<[{'\"").find(tok[0]) != std::string::npos) tok.erase(0, 1);
+    while (!tok.empty() && ((unsigned char)tok[0] >= 0x80 ||
+                            std::string("(<[{'\"").find(tok[0]) != std::string::npos)) tok.erase(0, 1);
     if (tok.empty()) return false;
 
     std::string low = toLowerUa(tok);
@@ -1533,22 +1585,27 @@ static bool downloadVideo(const std::string& url, const std::string& outFile,
 }
 
 // ---------- tikwm.com (запасний варіант для TikTok: відео без вотермарки і фото-пости) ----------
+// Пробуємо обидва домени API (якщо один не відповідає або віддає сторінку-заглушку Cloudflare — другий може спрацювати)
 static bool tikwmQuery(const std::string& url, std::string& resp) {
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        std::string res = tmpName("tw_");
-        std::string cfg = "get\nurl = \"https://www.tikwm.com/api/\"\n"
-                          "data-urlencode = \"url=" + cfgEscape(url) + "\"\n"
-                          "data-urlencode = \"hd=1\"\n"
-                          "silent\nmax-time = 30\n"
-                          "user-agent = \"" + std::string(BROWSER_UA) + "\"\n";
-        runCurlCfg(cfg, res);
-        resp = readTextFile(res);
-        remove(res.c_str());
-        size_t cp = findKey(resp, "code");
-        if (cp != std::string::npos && cp < resp.size() && resp[cp] == '0') return true;
-        if (contains(resp, "imit")) sleepMs(1500);   // «Free Api Limit: 1 request/second»
-        else if (resp.empty()) sleepMs(800);
-        else break;
+    static const char* const apiUrls[] = { "https://www.tikwm.com/api/", "https://tikwm.com/api/" };
+    for (size_t h = 0; h < sizeof(apiUrls) / sizeof(apiUrls[0]); ++h) {
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            std::string res = tmpName("tw_");
+            std::string cfg = "get\nurl = \"" + std::string(apiUrls[h]) + "\"\n"
+                              "data-urlencode = \"url=" + cfgEscape(url) + "\"\n"
+                              "data-urlencode = \"hd=1\"\n"
+                              "silent\nlocation\nmax-time = 30\n"
+                              "header = \"Accept: application/json, text/plain, */*\"\n"
+                              "user-agent = \"" + std::string(BROWSER_UA) + "\"\n";
+            runCurlCfg(cfg, res);
+            resp = readTextFile(res);
+            remove(res.c_str());
+            size_t cp = findKey(resp, "code");
+            if (cp != std::string::npos && cp < resp.size() && resp[cp] == '0') return true;
+            if (contains(resp, "imit")) sleepMs(1500);   // «Free Api Limit: 1 request/second»
+            else if (resp.empty()) sleepMs(800);
+            else break;                                  // дивна відповідь — пробуємо інший домен
+        }
     }
     return false;
 }
@@ -1811,10 +1868,16 @@ static bool makeTelegramVideo(const std::string& in, const std::string& out, std
 }
 
 // Завантажує один елемент (фото чи відео) і готує його до надсилання
-static bool fetchMediaItem(const MediaItem& it, std::vector<std::string>& trash, PreparedMedia& out, std::string& err) {
+// referer — сторінка-«джерело» для CDN, які без неї віддають 403 (картинки TikTok)
+static bool fetchMediaItem(const MediaItem& it, std::vector<std::string>& trash, PreparedMedia& out, std::string& err,
+                           const std::string& referer = "") {
     std::string raw = tmpName(it.isVideo ? "mv_" : "mi_") + (it.isVideo ? ".mp4" : ".img");
     trash.push_back(raw);
-    if (!downloadFileCurl(it.url, raw, it.isVideo ? 240 : 90, it.isVideo ? 400000000LL : 40000000LL)) {
+    const int tmo = it.isVideo ? 240 : 90;
+    const long long maxBytes = it.isVideo ? 400000000LL : 40000000LL;
+    bool got = downloadFileCurl(it.url, raw, tmo, maxBytes, referer);
+    if (!got && !referer.empty()) got = downloadFileCurl(it.url, raw, tmo, maxBytes, "");   // раптом Referer лише заважає
+    if (!got) {
         err = it.isVideo ? "не вдалося завантажити відео-файл" : "не вдалося завантажити фото";
         return false;
     }
@@ -1833,12 +1896,12 @@ static bool fetchMediaItem(const MediaItem& it, std::vector<std::string>& trash,
 
 // Качає всі елементи; повертає, скільки їх було знайдено (у out — скільки вдалося підготувати)
 static int downloadItems(const std::vector<MediaItem>& items, std::vector<std::string>& trash,
-                         std::vector<PreparedMedia>& out, std::string& err) {
+                         std::vector<PreparedMedia>& out, std::string& err, const std::string& referer = "") {
     size_t n = std::min<size_t>(items.size(), MAX_MEDIA_ITEMS);
     for (size_t i = 0; i < n; ++i) {
         PreparedMedia pm;
         std::string e;
-        if (fetchMediaItem(items[i], trash, pm, e)) out.push_back(pm);
+        if (fetchMediaItem(items[i], trash, pm, e, referer)) out.push_back(pm);
         else { std::cerr << "⚠️ Елемент " << (i + 1) << "/" << n << ": " << e << std::endl; err = e; }
     }
     return (int)n;
@@ -1881,7 +1944,7 @@ static int gatherTikTok(const std::string& url, std::vector<std::string>& trash,
     // 3) tikwm: фото-пост (слайдшоу) або відео без вотермарки
     std::string resp;
     if (!tikwmQuery(url, resp)) {
-        err += "\ntikwm: " + shortText(resp, 150);
+        err += "\ntikwm: " + (trim(resp).empty() ? std::string("немає відповіді (мережа або блокування)") : shortText(resp, 150));
         if (photoLink && tryYtdlpVideo(url, "", true, trash, out, err)) return 1;
         return 0;
     }
@@ -1889,7 +1952,7 @@ static int gatherTikTok(const std::string& url, std::vector<std::string>& trash,
     if (!imgs.empty()) {
         std::vector<MediaItem> items;
         for (size_t i = 0; i < imgs.size(); ++i) items.push_back(MediaItem(imgs[i], false));
-        return downloadItems(items, trash, out, err);
+        return downloadItems(items, trash, out, err, "https://www.tiktok.com/");   // CDN TikTok без Referer інколи дає 403
     }
     // відео: спершу звичайне (менше), потім HD
     const char* const keys[2] = { "play", "hdplay" };
@@ -1965,7 +2028,7 @@ static bool sendVideo(const std::string& token, long long chatId, const std::str
     std::string res;
     bool ok = tgUpload(token, "sendVideo",
                        "-F \"chat_id=" + std::to_string(chatId) + "\" -F \"supports_streaming=true\" -F \"video=@" + file +
-                       "\" -F \"caption=<" + capFile + "\"", 300, res);
+                       ";filename=" + uploadName(file, 0) + "\" -F \"caption=<" + capFile + "\"", 300, res);
     remove(capFile.c_str());
     if (!ok) std::cerr << "⚠️ Не вдалося надіслати відео: " << res << std::endl;
     return ok;
@@ -1977,7 +2040,7 @@ static bool sendPhoto(const std::string& token, long long chatId, const std::str
     std::string res;
     bool ok = tgUpload(token, "sendPhoto",
                        "-F \"chat_id=" + std::to_string(chatId) + "\" -F \"photo=@" + file +
-                       "\" -F \"caption=<" + capFile + "\"", 120, res);
+                       ";filename=" + uploadName(file, 0) + "\" -F \"caption=<" + capFile + "\"", 120, res);
     remove(capFile.c_str());
     if (!ok) std::cerr << "⚠️ Не вдалося надіслати фото: " << res << std::endl;
     return ok;
@@ -2175,7 +2238,10 @@ static void processVideoLink(const std::string& token, long long chatId, long lo
             msg += "\nПідказка: Instagram часто вимагає вхід — додай cookies.txt і змінну IG_COOKIES.";
         else if (source == "Instagram")
             msg += "\nПідказка: можливо, застарів cookies.txt (IG_COOKIES) або пост приватний.";
-        sendMessage(token, chatId, msg);
+        // Повідомлення з помилкою прибираємо самі, а повідомлення з посиланням користувача НЕ чіпаємо
+        long long errMsgId = 0;
+        if (sendMessageGetId(token, chatId, msg, errMsgId) && errMsgId != 0)
+            scheduleDelete(chatId, errMsgId, DELETE_ERROR_AFTER_SEC);
         recentLinks().erase(dedupKey);   // не вийшло — дозволяємо спробувати ще раз
     } else {
         int photos = 0, videos = 0;
@@ -2194,7 +2260,9 @@ static void processVideoLink(const std::string& token, long long chatId, long lo
 
         int sent = sendPreparedMedia(token, chatId, media, cap);
         if (sent == 0) {
-            sendMessage(token, chatId, "⚠️ Файли завантажено, але Telegram їх не прийняв.");
+            long long errMsgId = 0;   // посилання лишається, повідомлення про помилку видалимо
+            if (sendMessageGetId(token, chatId, "⚠️ Файли завантажено, але Telegram їх не прийняв.", errMsgId) && errMsgId != 0)
+                scheduleDelete(chatId, errMsgId, DELETE_ERROR_AFTER_SEC);
             recentLinks().erase(dedupKey);
         } else if (photos == 0 && deleteOriginal && msgId != 0) {
             // ТІЛЬКИ ВІДЕО: повідомлення з посиланням видалиться через DELETE_LINK_AFTER_SEC секунд.
@@ -3200,6 +3268,15 @@ int main() {
                 ((w0 == "рейтинг" || w0 == "топ") && pm.low.size() > 1 && startsWith(pm.low[1], "олів"));
             const std::string pencilPath = dataPath(dataDir, "pencils_" + std::to_string(chatId) + ".txt");
 
+            // Додаткові спроби олівця (видає лише власник): «дати спроби @нік 3», «дати 3 спроби @нік»,
+            // «забрати спроби @нік 2»
+            size_t triesKw = 0;   // де стоїть слово «спроби»: 1 або 2
+            if (pm.low.size() > 1 && startsWith(pm.low[1], "спроб")) triesKw = 1;
+            else if (pm.low.size() > 2 && allDigits(pm.low[1]) && startsWith(pm.low[2], "спроб")) triesKw = 2;
+            const bool triesGive = (w0 == "дати" || w0 == "видати" || w0 == "надати" || w0 == "додати" || w0 == "додай");
+            const bool triesTake = (w0 == "забрати" || w0 == "відняти" || w0 == "відніми" || w0 == "зняти");
+            const bool isTriesCmd = triesKw != 0 && (triesGive || triesTake);
+
             if (isPencilRoll) {
                 if (!hasSender) {
                     sendMessage(token, chatId, "⚠️ Не можу визначити, хто ти.");
@@ -3271,6 +3348,68 @@ int main() {
                         refreshPencilTopFile(dataDir, chatId, pencilPath, membersPath);
                         sendMessage(token, chatId, "✏️ Адмін встановив олівець " + nameOf(members, f->id) +
                                                    ": " + std::to_string(cm) + " см");
+                    }
+                }
+            }
+            else if (isTriesCmd) {
+                // Лише власник бота:
+                //   дати спроби @нік [N]     — додати N (за замовчуванням 1) додаткових спроб крутнути олівець
+                //   дати спроби собі [N]     — те саме собі
+                //   забрати спроби @нік [N]  — забрати спроби
+                if (!hasSender || !isOwnerUsername(sender.username)) {
+                    sendMessage(token, chatId, "⛔ Видавати спроби олівця може лише власник бота.");
+                } else {
+                    std::string target;
+                    long long n = 1;
+                    bool nOk = true;
+                    for (size_t i = 1; i < pm.low.size(); ++i) {
+                        if (i == triesKw) continue;
+                        if (allDigits(pm.low[i])) {
+                            if (pm.low[i].size() > 6) nOk = false;
+                            else n = std::strtoll(pm.low[i].c_str(), nullptr, 10);
+                        } else if (target.empty()) {
+                            target = pm.low[i];
+                        }
+                    }
+                    std::vector<Member> members = loadMembers(membersPath);
+                    Member selfM = sender;
+                    const Member* f = nullptr;
+                    if (target == "мені" || target == "собі") f = &selfM;
+                    else if (!target.empty()) f = findMember(members, target);
+                    bool looksLikeNick = target.size() >= 3 && target.size() <= 32;
+                    for (size_t i = 0; looksLikeNick && i < target.size(); ++i) {
+                        const char c = target[i];
+                        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) looksLikeNick = false;
+                    }
+                    const std::string usage =
+                        "✍️ Формати (лише для власника):\n"
+                        "дати спроби @нік 3 — видати 3 додаткові спроби олівця (без числа — 1)\n"
+                        "дати спроби собі 5 — собі\n"
+                        "забрати спроби @нік 2 — забрати спроби\n"
+                        "(додаткові спроби витрачаються, коли безкоштовна спроба на сьогодні вже використана)";
+                    if (target.empty() || !nOk || n < 1 || n > 100000) {
+                        sendMessage(token, chatId, usage);
+                    } else if (triesGive && !f && looksLikeNick) {
+                        // Людину бот ще не бачив — застосуємо, коли вона вперше напише в чаті
+                        if (!addPencilPending(pencilPendingPath(dataDir, chatId), target, 't', n))
+                            sendMessage(token, chatId, "❌ Не вдалося зберегти: немає доступу до сховища (перевір DATA_DIR / том).");
+                        else
+                            sendMessage(token, chatId, "🕓 @" + target + " ще не писав(ла) у цьому чаті. Запам'ятав: +" +
+                                                       std::to_string(n) + " додаткових спроб — видам, щойно ця людина щось напише тут.");
+                    } else if (!f) {
+                        sendMessage(token, chatId, triesGive ? usage
+                                                             : "🤷 Не знаю такого учасника в цьому чаті — не можу забрати спроби.");
+                    } else {
+                        long long total = 0;
+                        if (!addPencilTries(pencilPath, f->id, triesGive ? n : -n, total)) {
+                            sendMessage(token, chatId, "❌ Не вдалося зберегти: немає доступу до сховища (перевір DATA_DIR / том).");
+                        } else {
+                            refreshPencilTopFile(dataDir, chatId, pencilPath, membersPath);
+                            sendMessage(token, chatId, std::string("🎟 Власник ") + (triesGive ? "видав " : "забрав у ") +
+                                                       nameOf(members, f->id) + (triesGive ? " додаткових спроб олівця: +" : " спроб олівця: -") +
+                                                       std::to_string(n) + "\nТепер додаткових спроб: " + std::to_string(total) +
+                                                       (triesGive ? "\nНапиши «Збільшити олівець»!" : ""));
+                        }
                     }
                 }
             }
@@ -3365,7 +3504,8 @@ int main() {
                     "📨 4. Чат — (у приватному чаті з ботом) кнопки вибору чату: усе, що ти напишеш боту, він надішле в обраний чат як звичайне повідомлення;\n"
                     "📨 5. Змінити олівець @нік 25 — встановити точний розмір;\n"
                     "🚫 6. Вимкнути пересилання — зупинити пересилання (також є кнопка в меню «Чат»);\n"
-                    "👑 7. Дати адмінку @нік / Забрати адмінку @нік / Адміни — керування адмінами (лише власник бота).");
+                    "👑 7. Дати адмінку @нік / Забрати адмінку @нік / Адміни — керування адмінами (лише власник бота);\n"
+                    "🎟 8. Дати спроби @нік 3 (або Дати спроби собі 5) / Забрати спроби @нік 2 — додаткові спроби «Збільшити олівець» понад одну на день (лише власник бота).");
             }
             else if (w0 == "сховище") {
                 sendMessage(token, chatId,
@@ -3457,7 +3597,7 @@ int main() {
                     "📝 4. Увести дедлайн <текст> (або Створити дедлайн <текст>) — обери місяць, число й час кнопками (або одразу з датою: 05.11 18:00); бот покаже таймер і нагадає;\n"
                     "📌 5. Дедлайн — показати список дедлайнів (1, 2, 3…);\n"
                     "🗑 6. Видалити дедлайн <номери> (або Скасувати дедлайн <номери>) — напр. видалити дедлайн 1 3 5 або 2-4;\n"
-                    "✏️ 7. Збільшити олівець — крутнути свій олівець (від -5 до +10 см, завжди змінюється);\n"
+                    "✏️ 7. Збільшити олівець — крутнути свій олівець раз на день (від -5 до +10 см, завжди змінюється); власник може видати додаткові спроби;\n"
                     "🏅 8. Олівці — рейтинг олівців;\n"
                     "🔮 9. Передбачення — передбачення дня (підбадьорливе або з іронією);\n"
                     "⚡️ 10. Заряд — порція мотивації;\n"

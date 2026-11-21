@@ -55,6 +55,8 @@ static const int         GREET_MIN  = 30;  // ранкове привітанн�
 static const char* const ADMIN_USERNAMES[] = { "ostapuuu", "notyourjo4" };
 static const int         DELETE_LINK_AFTER_SEC = 10;  // через скільки секунд видаляти повідомлення з посиланням на відео
 static const int         DELETE_ERROR_AFTER_SEC = 15; // через скільки секунд бот сам видаляє своє повідомлення про помилку завантаження
+// У режимі тиші («тиша 2 год») бот і далі качає відео/фото з TikTok. Instagram теж? (false — лише TikTok)
+static const bool        SILENCE_ALLOW_INSTAGRAM = true;
 
 // ======================= Чати для пересилання з приватного чату бота =======================
 // Адміністратор пише боту в пп команду «чат», обирає кнопкою чат — і все, що він далі напише боту,
@@ -503,9 +505,283 @@ static std::string nameOf(const std::vector<Member>& v, long long id) {
     return "учасник " + std::to_string(id);
 }
 
+// ======================= Режим тиші =======================
+// «тиша 2 год» (лише адміни): у цьому чаті бот не відповідає на команди й не шле розсилки/нагадування,
+// але посилання на TikTok (і Instagram, див. SILENCE_ALLOW_INSTAGRAM) обробляє як зазвичай.
+// Файл silence_<чат>.txt містить unix-час, до якого діє тиша.
+static std::string silencePath(const std::string& dataDir, long long chatId) {
+    return dataPath(dataDir, "silence_" + std::to_string(chatId) + ".txt");
+}
+
+static time_t silenceUntil(const std::string& dataDir, long long chatId) {
+    std::string s = readTextFile(silencePath(dataDir, chatId));
+    return s.empty() ? (time_t)0 : (time_t)std::strtoll(s.c_str(), nullptr, 10);
+}
+
+static bool isSilenced(const std::string& dataDir, long long chatId) {
+    return silenceUntil(dataDir, chatId) > time(nullptr);
+}
+
+static bool setSilence(const std::string& dataDir, long long chatId, time_t until) {
+    std::ofstream f(silencePath(dataDir, chatId).c_str(), std::ios::trunc);
+    if (!f.is_open()) return false;
+    f << (long long)until << "\n";
+    f.flush();
+    return f.good();
+}
+
+// «2 год», «2год», «30 хв», «1 день», «15» (без одиниці = хвилини); без аргументів — 1 година. Максимум 7 діб.
+static bool parseSilenceMinutes(const std::vector<std::string>& low, size_t from, long long& minutes) {
+    if (from >= low.size()) { minutes = 60; return true; }
+    const std::string& a = low[from];
+    size_t i = 0;
+    while (i < a.size() && std::isdigit((unsigned char)a[i])) ++i;
+    if (i == 0 || i > 5) return false;
+    long long n = std::strtoll(a.substr(0, i).c_str(), nullptr, 10);
+    std::string unit = a.substr(i);
+    if (unit.empty() && from + 1 < low.size()) unit = low[from + 1];
+    if (n <= 0) return false;
+    long long mul;
+    if (unit.empty() || startsWith(unit, "хв") || startsWith(unit, "мін") || startsWith(unit, "min") || unit == "м" || unit == "m") mul = 1;
+    else if (startsWith(unit, "год") || unit == "г" || unit == "h") mul = 60;
+    else if (startsWith(unit, "д") || startsWith(unit, "day") || unit == "d") mul = 1440;
+    else return false;
+    minutes = std::min<long long>(n * mul, 7LL * 1440);
+    return true;
+}
+
+static std::string formatMinutes(long long m) {
+    std::string s;
+    long long d = m / 1440, h = (m % 1440) / 60, mi = m % 60;
+    if (d) s += std::to_string(d) + " дн. ";
+    if (h) s += std::to_string(h) + " год. ";
+    if (mi || s.empty()) s += std::to_string(mi) + " хв.";
+    return trim(s);
+}
+
+static std::string timeLabel(time_t t) {
+    tm lt = *localtime(&t);
+    char b[32];
+    strftime(b, sizeof(b), "%d.%m %H:%M", &lt);
+    return b;
+}
+
+// ======================= Статистика чату =======================
+// Файл stats_<чат>.txt: id|повідомлень|стікерів|гіфок|фото|відео|голосових
+// Файл botstats_<чат>.txt: ключ|значення (since, videos, photos, links, fails) — що зробив сам бот
+static std::string g_dataDir;   // папка даних (потрібна там, де DATA_DIR не передається параметром)
+
+struct ChatStat {
+    long long id, msgs, stickers, gifs, photos, videos, voices;
+    ChatStat() : id(0), msgs(0), stickers(0), gifs(0), photos(0), videos(0), voices(0) {}
+};
+enum StatKind { SK_SKIP = -1, SK_TEXT = 0, SK_STICKER, SK_GIF, SK_PHOTO, SK_VIDEO, SK_VOICE };
+
+static std::string statsPath(const std::string& dataDir, long long chatId) {
+    return dataPath(dataDir, "stats_" + std::to_string(chatId) + ".txt");
+}
+static std::string botStatsPath(const std::string& dataDir, long long chatId) {
+    return dataPath(dataDir, "botstats_" + std::to_string(chatId) + ".txt");
+}
+
+static std::vector<ChatStat> loadStats(const std::string& path) {
+    std::vector<ChatStat> v;
+    std::ifstream f(path.c_str());
+    std::string line;
+    while (std::getline(f, line)) {
+        line = trim(line);
+        if (line.empty()) continue;
+        std::vector<std::string> p = splitBar(line, 7);
+        if (p.size() < 2) continue;
+        ChatStat s;
+        s.id = std::strtoll(p[0].c_str(), nullptr, 10);
+        long long* fields[6] = { &s.msgs, &s.stickers, &s.gifs, &s.photos, &s.videos, &s.voices };
+        for (size_t i = 1; i < p.size() && i <= 6; ++i) *fields[i - 1] = std::strtoll(p[i].c_str(), nullptr, 10);
+        v.push_back(s);
+    }
+    return v;
+}
+
+static void saveStats(const std::string& path, const std::vector<ChatStat>& v) {
+    std::ofstream f(path.c_str(), std::ios::trunc);
+    for (size_t i = 0; i < v.size(); ++i)
+        f << v[i].id << "|" << v[i].msgs << "|" << v[i].stickers << "|" << v[i].gifs << "|"
+          << v[i].photos << "|" << v[i].videos << "|" << v[i].voices << "\n";
+}
+
+static void bumpStats(const std::string& path, long long id, int kind) {
+    std::vector<ChatStat> v = loadStats(path);
+    size_t idx = v.size();
+    for (size_t i = 0; i < v.size(); ++i) if (v[i].id == id) { idx = i; break; }
+    if (idx == v.size()) { ChatStat n; n.id = id; v.push_back(n); }
+    ChatStat& s = v[idx];
+    ++s.msgs;
+    switch (kind) {
+        case SK_STICKER: ++s.stickers; break;
+        case SK_GIF:     ++s.gifs;     break;
+        case SK_PHOTO:   ++s.photos;   break;
+        case SK_VIDEO:   ++s.videos;   break;
+        case SK_VOICE:   ++s.voices;   break;
+        default: break;
+    }
+    saveStats(path, v);
+}
+
+static std::map<std::string, std::string> loadBotStats(const std::string& path) {
+    std::map<std::string, std::string> m;
+    std::ifstream f(path.c_str());
+    std::string line;
+    while (std::getline(f, line)) {
+        line = trim(line);
+        std::vector<std::string> p = splitBar(line, 2);
+        if (p.size() == 2 && !p[0].empty()) m[p[0]] = p[1];
+    }
+    return m;
+}
+
+static void saveBotStats(const std::string& path, const std::map<std::string, std::string>& m) {
+    std::ofstream f(path.c_str(), std::ios::trunc);
+    for (std::map<std::string, std::string>::const_iterator it = m.begin(); it != m.end(); ++it)
+        f << it->first << "|" << it->second << "\n";
+}
+
+static void botStatBump(const std::string& dataDir, long long chatId, const std::string& key, long long n) {
+    if (n <= 0) return;
+    const std::string path = botStatsPath(dataDir, chatId);
+    std::map<std::string, std::string> m = loadBotStats(path);
+    if (!m.count("since")) m["since"] = dateStr(0);
+    m[key] = std::to_string(std::strtoll(m[key].c_str(), nullptr, 10) + n);
+    saveBotStats(path, m);
+}
+
+// Дата початку збору статистики: записуємо один раз
+static void statsEnsureSince(const std::string& dataDir, long long chatId) {
+    static std::set<long long> done;
+    if (!done.insert(chatId).second) return;
+    const std::string path = botStatsPath(dataDir, chatId);
+    std::map<std::string, std::string> m = loadBotStats(path);
+    if (!m.count("since")) { m["since"] = dateStr(0); saveBotStats(path, m); }
+}
+
+// Прибирає з JSON-тексту об'єкт  "key":{ ... }  (дужки в рядках не збивають підрахунок)
+static std::string stripJsonObject(const std::string& s, const std::string& key) {
+    const std::string pat = "\"" + key + "\":{";
+    size_t p = s.find(pat);
+    if (p == std::string::npos) return s;
+    int depth = 0;
+    bool inStr = false;
+    for (size_t i = p + pat.size() - 1; i < s.size(); ++i) {
+        char c = s[i];
+        if (inStr) {
+            if (c == '\\') ++i;
+            else if (c == '"') inStr = false;
+            continue;
+        }
+        if (c == '"') inStr = true;
+        else if (c == '{') ++depth;
+        else if (c == '}' && --depth == 0) return s.substr(0, p) + s.substr(i + 1);
+    }
+    return s;
+}
+
+// Що це за повідомлення. Вміст reply_to_message не враховуємо — інакше відповідь на стікер вважалась би стікером.
+static int messageKind(const std::string& chunk, size_t msgPos) {
+    std::string body = chunk.substr(msgPos);
+    body = stripJsonObject(body, "reply_to_message");
+    body = stripJsonObject(body, "external_reply");
+    static const char* const service[] = { "\"new_chat_members\":", "\"left_chat_member\":", "\"new_chat_title\":",
+                                           "\"new_chat_photo\":", "\"delete_chat_photo\":", "\"pinned_message\":",
+                                           "\"group_chat_created\":" };
+    for (size_t i = 0; i < sizeof(service) / sizeof(service[0]); ++i)
+        if (contains(body, service[i])) return SK_SKIP;          // службові повідомлення не рахуємо
+    if (contains(body, "\"sticker\":{")) return SK_STICKER;
+    if (contains(body, "\"animation\":{")) return SK_GIF;       // у гіфки є ще й "document" — тому перевіряємо раніше
+    if (contains(body, "\"video_note\":{") || contains(body, "\"video\":{")) return SK_VIDEO;
+    if (contains(body, "\"photo\":[")) return SK_PHOTO;
+    if (contains(body, "\"voice\":{") || contains(body, "\"audio\":{")) return SK_VOICE;
+    return SK_TEXT;
+}
+
+static std::string topList(const std::vector<ChatStat>& v, long long ChatStat::* field,
+                           const std::vector<Member>& members, size_t limit) {
+    std::vector<std::pair<long long, long long> > order;
+    for (size_t i = 0; i < v.size(); ++i)
+        if (v[i].*field > 0) order.push_back(std::make_pair(-(v[i].*field), v[i].id));
+    std::sort(order.begin(), order.end());
+    static const char* medals[3] = {"🥇", "🥈", "🥉"};
+    std::string s;
+    for (size_t i = 0; i < order.size() && i < limit; ++i)
+        s += (i < 3 ? std::string(medals[i]) : std::to_string(i + 1) + ".") + " " +
+             nameOf(members, order[i].second) + " — " + std::to_string(-order[i].first) + "\n";
+    return s;
+}
+
+// onlyId == 0 — статистика всього чату, інакше — однієї людини
+static std::string buildStatsText(const std::string& dataDir, long long chatId, const std::string& membersPath,
+                                  long long onlyId) {
+    std::vector<ChatStat> v = loadStats(statsPath(dataDir, chatId));
+    std::vector<Member> members = loadMembers(membersPath);
+    std::map<std::string, std::string> bs = loadBotStats(botStatsPath(dataDir, chatId));
+    const std::string since = bs.count("since") ? bs["since"] : "";
+
+    if (onlyId != 0) {
+        for (size_t i = 0; i < v.size(); ++i) {
+            if (v[i].id != onlyId) continue;
+            size_t rank = 1;
+            for (size_t k = 0; k < v.size(); ++k) if (v[k].msgs > v[i].msgs) ++rank;
+            return "📊 Статистика: " + nameOf(members, onlyId) + (since.empty() ? "" : " (з " + since + ")") + "\n\n"
+                   "💬 Повідомлень: " + std::to_string(v[i].msgs) + " (місце №" + std::to_string(rank) + ")\n"
+                   "🎭 Стікерів: " + std::to_string(v[i].stickers) + "\n"
+                   "🎞 Гіфок: " + std::to_string(v[i].gifs) + "\n"
+                   "🖼 Фото: " + std::to_string(v[i].photos) + "\n"
+                   "🎬 Відео: " + std::to_string(v[i].videos) + "\n"
+                   "🎤 Голосових: " + std::to_string(v[i].voices);
+        }
+        return "📊 Про " + nameOf(members, onlyId) + " ще немає даних.";
+    }
+
+    if (v.empty()) return "📊 Статистику я тільки почав збирати — напишіть щось у чат і спробуйте ще раз.";
+
+    ChatStat t;
+    for (size_t i = 0; i < v.size(); ++i) {
+        t.msgs += v[i].msgs; t.stickers += v[i].stickers; t.gifs += v[i].gifs;
+        t.photos += v[i].photos; t.videos += v[i].videos; t.voices += v[i].voices;
+    }
+    std::string s = "📊 Статистика чату" + (since.empty() ? std::string() : " (з " + since + ")") + "\n\n";
+    s += "Усього: 💬 " + std::to_string(t.msgs) + " · 🎭 " + std::to_string(t.stickers) + " · 🎞 " +
+         std::to_string(t.gifs) + " · 🖼 " + std::to_string(t.photos) + " · 🎬 " + std::to_string(t.videos) +
+         " · 🎤 " + std::to_string(t.voices) + "\n";
+
+    long long bv = std::strtoll(bs["videos"].c_str(), nullptr, 10), bp = std::strtoll(bs["photos"].c_str(), nullptr, 10);
+    long long bl = std::strtoll(bs["links"].c_str(), nullptr, 10), bf = std::strtoll(bs["fails"].c_str(), nullptr, 10);
+    if (bv + bp + bf > 0)
+        s += "🤖 Бот скинув: 🎬 " + std::to_string(bv) + " відео, 🖼 " + std::to_string(bp) + " фото (з " +
+             std::to_string(bl) + " посилань" + (bf > 0 ? ", не вдалося: " + std::to_string(bf) : std::string()) + ")\n";
+    else
+        s += "🤖 Бот ще не скидав відео чи фото.\n";
+
+    const std::string m1 = topList(v, &ChatStat::msgs, members, 5);
+    const std::string m2 = topList(v, &ChatStat::stickers, members, 3);
+    const std::string m3 = topList(v, &ChatStat::gifs, members, 3);
+    if (!m1.empty()) s += "\n💬 Найактивніші:\n" + m1;
+    if (!m2.empty()) s += "\n🎭 Стікери:\n" + m2;
+    if (!m3.empty()) s += "\n🎞 Гіфки:\n" + m3;
+    const std::string m4 = topList(v, &ChatStat::photos, members, 1);
+    const std::string m5 = topList(v, &ChatStat::videos, members, 1);
+    const std::string m6 = topList(v, &ChatStat::voices, members, 1);
+    if (!m4.empty() || !m5.empty() || !m6.empty()) {
+        s += "\n🏆 Лідери за типами:\n";
+        if (!m4.empty()) s += "🖼 Фото: " + m4.substr(m4.find(' ') + 1);
+        if (!m5.empty()) s += "🎬 Відео: " + m5.substr(m5.find(' ') + 1);
+        if (!m6.empty()) s += "🎤 Голосові: " + m6.substr(m6.find(' ') + 1);
+    }
+    return s;
+}
+
 // ======================= Автонагадування про дедлайни =======================
 // Нагадує за добу, за годину і коли термін минув. Що вже нагадано — пам'ятає у файлі reminded_<chat>.txt
 static void checkDeadlineReminders(const std::string& token, const std::string& dataDir, long long chatId) {
+    if (isSilenced(dataDir, chatId)) return;   // у режимі тиші нагадувань нема
     std::vector<std::string> dl = loadDeadlines(deadlinesPath(dataDir, chatId));
     if (dl.empty()) return;
     const std::string remPath = dataPath(dataDir, "reminded_" + std::to_string(chatId) + ".txt");
@@ -2118,8 +2394,10 @@ static bool sendOneMedia(const std::string& token, long long chatId, const Prepa
 }
 
 // Надсилає все: 1 файл — окремо, більше — альбомами по 10 (фото і відео разом). Повертає кількість надісланих.
+// sentVideos / sentPhotos (необов'язково) — скільки відео й фото реально надіслано (для статистики бота)
 static int sendPreparedMedia(const std::string& token, long long chatId,
-                             const std::vector<PreparedMedia>& v, const std::string& caption) {
+                             const std::vector<PreparedMedia>& v, const std::string& caption,
+                             int* sentVideos = nullptr, int* sentPhotos = nullptr) {
     int sent = 0;
     bool first = true;
     for (size_t i = 0; i < v.size(); ) {
@@ -2127,16 +2405,24 @@ static int sendPreparedMedia(const std::string& token, long long chatId,
         std::vector<PreparedMedia> chunk;
         for (size_t k = 0; k < n; ++k) chunk.push_back(v[i + k]);
         std::string cap = first ? caption : "";
+        bool delivered[10] = { false, false, false, false, false, false, false, false, false, false };
         if (n == 1) {
-            if (sendOneMedia(token, chatId, chunk[0], cap)) ++sent;
+            if (sendOneMedia(token, chatId, chunk[0], cap)) { ++sent; delivered[0] = true; }
         } else if (sendMediaGroup(token, chatId, chunk, cap)) {
             sent += (int)n;
+            for (size_t k = 0; k < n; ++k) delivered[k] = true;
         } else if (!tgDefinitelyFailed(lastTgRes())) {
             std::cerr << "⚠️ Відповіді від Telegram на альбом немає, не дублюю відправку" << std::endl;
             sent += (int)n;
+            for (size_t k = 0; k < n; ++k) delivered[k] = true;
         } else {
             for (size_t k = 0; k < n; ++k)
-                if (sendOneMedia(token, chatId, chunk[k], k == 0 ? cap : "")) ++sent;
+                if (sendOneMedia(token, chatId, chunk[k], k == 0 ? cap : "")) { ++sent; delivered[k] = true; }
+        }
+        for (size_t k = 0; k < n; ++k) {
+            if (!delivered[k]) continue;
+            if (chunk[k].isVideo) { if (sentVideos) ++*sentVideos; }
+            else if (sentPhotos) ++*sentPhotos;
         }
         first = false;
         i += n;
@@ -2242,6 +2528,7 @@ static void processVideoLink(const std::string& token, long long chatId, long lo
         long long errMsgId = 0;
         if (sendMessageGetId(token, chatId, msg, errMsgId) && errMsgId != 0)
             scheduleDelete(chatId, errMsgId, DELETE_ERROR_AFTER_SEC);
+        botStatBump(g_dataDir, chatId, "fails", 1);
         recentLinks().erase(dedupKey);   // не вийшло — дозволяємо спробувати ще раз
     } else {
         int photos = 0, videos = 0;
@@ -2258,7 +2545,13 @@ static void processVideoLink(const std::string& token, long long chatId, long lo
         if (expected > (int)media.size())
             cap += "\n⚠️ Завантажилось " + std::to_string(media.size()) + " з " + std::to_string(expected);
 
-        int sent = sendPreparedMedia(token, chatId, media, cap);
+        int sentVideos = 0, sentPhotos = 0;
+        int sent = sendPreparedMedia(token, chatId, media, cap, &sentVideos, &sentPhotos);
+        if (sent > 0) {   // статистика бота: скільки відео/фото скинув і з скількох посилань
+            botStatBump(g_dataDir, chatId, "videos", sentVideos);
+            botStatBump(g_dataDir, chatId, "photos", sentPhotos);
+            botStatBump(g_dataDir, chatId, "links", 1);
+        }
         if (sent == 0) {
             long long errMsgId = 0;   // посилання лишається, повідомлення про помилку видалимо
             if (sendMessageGetId(token, chatId, "⚠️ Файли завантажено, але Telegram їх не прийняв.", errMsgId) && errMsgId != 0)
@@ -2898,6 +3191,7 @@ int main() {
         std::cout << "💾 '" << dataDir << "' — окремий том, дані переживуть деплой" << std::endl;
     }
     std::string activeChatFile = dataDir.empty() ? "active_chat.txt" : dataDir + "/active_chat.txt";
+    g_dataDir = dataDir;
     adminsFilePath() = dataPath(dataDir, "admins.txt");
     loadAdmins();
     std::cout << "👑 Адмінів: " << adminSet().size() << " (файл " << adminsFilePath() << ")" << std::endl;
@@ -3005,10 +3299,10 @@ int main() {
                 lastSentDay = ltm.tm_mday;
                 std::string w = buildWeather(0);
                 for (std::set<long long>::iterator it = allowedChats.begin(); it != allowedChats.end(); ++it)
-                    sendMessage(token, *it, w);
+                    if (!isSilenced(dataDir, *it)) sendMessage(token, *it, w);
             } else if (activeChatForCron != 0) {
                 lastSentDay = ltm.tm_mday;
-                sendMessage(token, activeChatForCron, buildWeather(0));
+                if (!isSilenced(dataDir, activeChatForCron)) sendMessage(token, activeChatForCron, buildWeather(0));
             }
         }
 
@@ -3018,10 +3312,10 @@ int main() {
                 lastGreetDay = ltm.tm_mday;
                 std::string g = buildMorningGreeting();
                 for (std::set<long long>::iterator it = allowedChats.begin(); it != allowedChats.end(); ++it)
-                    sendMessage(token, *it, g);
+                    if (!isSilenced(dataDir, *it)) sendMessage(token, *it, g);
             } else if (activeChatForCron != 0) {
                 lastGreetDay = ltm.tm_mday;
-                sendMessage(token, activeChatForCron, buildMorningGreeting());
+                if (!isSilenced(dataDir, activeChatForCron)) sendMessage(token, activeChatForCron, buildMorningGreeting());
             }
         }
 
@@ -3107,6 +3401,19 @@ int main() {
                                                        " (перевір, що бот є в цьому чаті).");
                     }
                     continue;
+                }
+            }
+
+            // --- Статистика чату (лише групи): рахуємо кожне повідомлення — стікери, гіфки, фото тощо теж ---
+            if (chatId < 0 && (allowedChats.empty() || allowedChats.count(chatId))) {
+                Member sm;
+                if (parseUserAt(chunk, msgPos, sm) && !isIgnored(dataDir, sm)) {
+                    const int kind = messageKind(chunk, msgPos);
+                    if (kind != SK_SKIP) {
+                        statsEnsureSince(dataDir, chatId);
+                        bumpStats(statsPath(dataDir, chatId), sm.id, kind);
+                        touchMember(dataPath(dataDir, "members_" + std::to_string(chatId) + ".txt"), sm);
+                    }
                 }
             }
 
@@ -3197,6 +3504,10 @@ int main() {
             // --- Посилання на відео/фото TikTok / Instagram -> відео або фото в чаті ---
             {
                 std::vector<MediaLink> vLinks = extractMediaLinks(msgText + " " + extraLinks, 3);
+                if (!SILENCE_ALLOW_INSTAGRAM && isSilenced(dataDir, chatId)) {   // у тиші — лише TikTok
+                    for (size_t li = vLinks.size(); li-- > 0; )
+                        if (vLinks[li].source == "Instagram") vLinks.erase(vLinks.begin() + li);
+                }
                 if (!vLinks.empty()) {
                     Member vs;
                     std::string who;
@@ -3235,6 +3546,49 @@ int main() {
                     refreshPencilTopFile(dataDir, chatId,
                                          dataPath(dataDir, "pencils_" + std::to_string(chatId) + ".txt"), membersPath);
             }
+
+            // --- Режим тиші (лише адміни) ---
+            //   тиша 2 год | тиша 30 хв | тиша 1 день | тиша (без часу = 1 год) — бот мовчить, лишається лише завантаження відео
+            //   тиша стоп — зняти | тиша статус — скільки лишилось
+            // Для не-адмінів «тиша» — звичайне слово в розмові: ігноруємо без відповіді.
+            if (w0 == "тиша" && hasSender && isAdminUsername(sender.username)) {
+                const std::string a = pm.low.size() > 1 ? pm.low[1] : "";
+                const time_t nowT = time(nullptr);
+                if (a == "стоп" || a == "вимкнути" || a == "вимкни" || a == "скасувати" || a == "кінець" ||
+                    a == "відміна" || a == "off" || a == "stop") {
+                    const bool was = isSilenced(dataDir, chatId);
+                    setSilence(dataDir, chatId, 0);
+                    sendMessage(token, chatId, was ? "🔔 Тишу знято — знову на зв'язку!" : "ℹ️ Тиші й так не було.");
+                } else if (a == "статус" || a == "скільки") {
+                    const time_t until = silenceUntil(dataDir, chatId);
+                    if (until > nowT)
+                        sendMessage(token, chatId, "🤫 Тиша ще " + formatMinutes((long long)(until - nowT + 59) / 60) +
+                                                   " (до " + timeLabel(until) + ").");
+                    else
+                        sendMessage(token, chatId, "🔔 Тиша не ввімкнена.");
+                } else {
+                    long long mins = 0;
+                    if (!parseSilenceMinutes(pm.low, 1, mins)) {
+                        sendMessage(token, chatId,
+                            "✍️ Формат (лише для адміністраторів):\n"
+                            "тиша 2 год — мовчати 2 години\n"
+                            "тиша 30 хв | тиша 1 день — інший час (максимум 7 днів; без часу = 1 год)\n"
+                            "тиша стоп — зняти тишу\n"
+                            "тиша статус — скільки ще лишилось");
+                    } else {
+                        const time_t until = nowT + (time_t)mins * 60;
+                        if (!setSilence(dataDir, chatId, until))
+                            sendMessage(token, chatId, "❌ Не вдалося зберегти: немає доступу до сховища (перевір DATA_DIR / том).");
+                        else
+                            sendMessage(token, chatId, "🤫 Тиша на " + formatMinutes(mins) + " (до " + timeLabel(until) +
+                                                       "). Відповідаю лише на посилання TikTok" +
+                                                       (SILENCE_ALLOW_INSTAGRAM ? "/Instagram" : "") +
+                                                       ".\nЗняти: тиша стоп");
+                    }
+                }
+                continue;
+            }
+            if (isSilenced(dataDir, chatId)) continue;   // у тиші бот не реагує на команди
 
             // --- Чекаємо текст дедлайну після «увести дедлайн» без тексту ---
             if (hasSender) {
@@ -3505,7 +3859,29 @@ int main() {
                     "📨 5. Змінити олівець @нік 25 — встановити точний розмір;\n"
                     "🚫 6. Вимкнути пересилання — зупинити пересилання (також є кнопка в меню «Чат»);\n"
                     "👑 7. Дати адмінку @нік / Забрати адмінку @нік / Адміни — керування адмінами (лише власник бота);\n"
-                    "🎟 8. Дати спроби @нік 3 (або Дати спроби собі 5) / Забрати спроби @нік 2 — додаткові спроби «Збільшити олівець» понад одну на день (лише власник бота).");
+                    "🎟 8. Дати спроби @нік 3 (або Дати спроби собі 5) / Забрати спроби @нік 2 — додаткові спроби «Збільшити олівець» понад одну на день (лише власник бота);\n"
+                    "🤫 9. Тиша 2 год (або 30 хв, 1 день; без часу — 1 год) — бот мовчить у чаті, працює лише завантаження відео; Тиша стоп — зняти; Тиша статус — скільки лишилось.");
+            }
+            else if (w0 == "статистика" || w0 == "стата" || w0 == "стат" || w0 == "stats" ||
+                     (w0 == "моя" && pm.low.size() > 1 && startsWith(pm.low[1], "стат"))) {
+                // статистика            — по всьому чату
+                // моя статистика / статистика я — по собі;  статистика @нік — по людині
+                long long onlyId = 0;
+                bool bad = false;
+                std::string who;
+                if (w0 == "моя") who = "я";
+                else if (pm.low.size() > 1) who = pm.low[1];
+                if (who == "чат" || who == "чату" || who == "всі" || who == "всього") who.clear();   // «статистика чату»
+                if (!who.empty()) {
+                    if (who == "я" || who == "мене" || who == "моя" || who == "мої") {
+                        if (hasSender) onlyId = sender.id; else bad = true;
+                    } else {
+                        const Member* tf = findMember(loadMembers(membersPath), who);
+                        if (tf) onlyId = tf->id; else bad = true;
+                    }
+                }
+                if (bad) sendMessage(token, chatId, "🤷 Не знаю такого учасника в цьому чаті. Напиши: статистика @нік");
+                else sendMessage(token, chatId, buildStatsText(dataDir, chatId, membersPath, onlyId));
             }
             else if (w0 == "сховище") {
                 sendMessage(token, chatId,
@@ -3603,7 +3979,8 @@ int main() {
                     "⚡️ 10. Заряд — порція мотивації;\n"
                     "🌅 11. Добрий ранок — привітатися з ботом;\n"
                     "🎬 12. Посилання на TikTok/Instagram — бот надішле відео або фото;\n"
-                    "ℹ️ 13. Старт — показати цей список команд.");
+                    "📊 13. Статистика — хто найактивніший, скільки стікерів, гіфок, повідомлень і відео від бота (Статистика @нік або Моя статистика — по одній людині);\n"
+                    "ℹ️ 14. Старт — показати цей список команд.");
             }
             else if (w0 == "дедлайн" || w0 == "дедлайни") {
                 sendMessage(token, chatId, formatDeadlines(loadDeadlines(dlPath)));

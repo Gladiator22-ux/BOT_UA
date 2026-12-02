@@ -3200,6 +3200,16 @@ static std::string graphDur(int m) {
     return std::to_string(mm) + " хв";
 }
 
+// Сьогоднішня дата дд.мм.рррр та прапорець «були дати не за сьогодні» (для повідомлення, коли на сьогодні даних немає)
+static std::string graphToday() {
+    time_t now = time(nullptr);
+    tm lt = *localtime(&now);
+    char b[16];
+    strftime(b, sizeof(b), "%d.%m.%Y", &lt);
+    return b;
+}
+static bool& graphSkippedOther() { static bool f = false; return f; }
+
 // Блок для однієї дати: проміжки, разом, статус зараз (лише якщо дата = сьогодні)
 static std::string graphDayBlock(const std::string& date, const GrIntervals& iv) {
     std::string out;
@@ -3247,6 +3257,7 @@ static std::string graphFormatLviv(const std::string& textIn, const std::string&
         line = trim(line);
         if (line.empty()) continue;
         std::string date = graphFindDate(text, p);
+        if (!date.empty() && date != graphToday()) { graphSkippedOther() = true; continue; }   // лише сьогодні
         if (!seen.insert(date + "|" + line).second) continue;   // дублі
         GrIntervals iv = graphParseTimes(line);
         if (iv.empty() && contains(line, "немає")) {            // є «немає», але часу не розібрали — показуємо рядок як є
@@ -3269,6 +3280,7 @@ static std::string graphFormatIf(const std::string& json) {
         size_t next = json.find(kDate, p + kDate.size());
         std::string seg = json.substr(p, (next == std::string::npos ? json.size() : next) - p);
         std::string date = readJsonString(seg, kDate.size() - 1);
+        if (!date.empty() && date != graphToday()) { graphSkippedOther() = true; p = next; continue; }   // лише сьогодні
         GrIntervals iv;
         const std::string kHours = "\"shutdownHours\":\"";
         for (size_t h = seg.find(kHours); h != std::string::npos; h = seg.find(kHours, h + kHours.size())) {
@@ -3290,10 +3302,13 @@ static std::string buildGraphText(const GraphSource& src, const std::string& g) 
     size_t p = url.find("{g}");
     if (p != std::string::npos) url.replace(p, 3, g);
     std::string raw = graphDownload(url);
+    graphSkippedOther() = false;
     std::string body;
     if (std::string(src.code) == "P") body = graphFormatIf(raw);
     else                              body = graphFormatLviv(graphStripHtml(raw), g);
     std::string head = std::string("💡 ") + src.title + " — " + (std::string(src.code) == "P" ? "черга " : "група ") + g + "\n\n";
+    if (body.empty() && graphSkippedOther())
+        return head + "📅 " + graphToday() + "\n🟢 На сьогодні графіка відключень немає (або його ще не опублікували).\n\n📡 Джерело: " + src.pageUrl;
     if (body.empty())
         return head + "😕 Не вдалося дістати графік автоматично.\n"
                       "Глянь тут: " + src.pageUrl + "\n\n"

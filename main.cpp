@@ -3020,6 +3020,167 @@ static void handleRelayCallback(const std::string& token, const std::string& chu
     }
 }
 
+// ======================= Графіки відключень: ЛьвівОбленерго / ПрикарпаттяОбленерго =======================
+// Команда «графік»: кнопки обленерго -> кнопки груп -> текст графіка (кнопки зникають).
+// Дані тягнемо з сайтів через curl, чистимо HTML і беремо шматок тексту про обрану групу.
+struct GraphSource {
+    const char* code;       // L / P — потрапляє в callback_data
+    const char* title;      // напис на кнопці
+    const char* groupUrl;   // {g} замінюється на групу (напр. 1.1)
+    const char* pageUrl;    // загальна сторінка (запасне посилання)
+};
+static const GraphSource GRAPH_SOURCES[] = {
+    { "L", "ЛьвівОбленерго",        "https://lviv.energy-ua.info/grupa/{g}", "https://lviv.energy-ua.info/" },
+    { "P", "ПрикарпаттяОбленерго",  "https://svitlo.oe.if.ua/",              "https://oe.if.ua/uk" }
+};
+static const char* const GRAPH_GROUPS[] = { "1.1","1.2","2.1","2.2","3.1","3.2","4.1","4.2","5.1","5.2","6.1","6.2" };
+
+static const GraphSource* graphFindSource(const std::string& code) {
+    for (size_t i = 0; i < sizeof(GRAPH_SOURCES) / sizeof(GRAPH_SOURCES[0]); ++i)
+        if (code == GRAPH_SOURCES[i].code) return &GRAPH_SOURCES[i];
+    return nullptr;
+}
+
+static bool graphValidGroup(const std::string& g) {
+    for (size_t i = 0; i < sizeof(GRAPH_GROUPS) / sizeof(GRAPH_GROUPS[0]); ++i)
+        if (g == GRAPH_GROUPS[i]) return true;
+    return false;
+}
+
+static std::string graphDownload(const std::string& url) {
+    std::string tmp = tmpName("gr_");
+    std::string cmd = "curl -s -L --max-time 25 -A \"Mozilla/5.0\" \"" + url + "\" > " + tmp;
+    system(cmd.c_str());
+    std::string r = readTextFile(tmp);
+    remove(tmp.c_str());
+    return r;
+}
+
+// HTML -> простий текст (кожен тег = перенос рядка, порожні рядки прибираємо)
+static std::string graphStripHtml(const std::string& h) {
+    std::string raw;
+    size_t i = 0;
+    while (i < h.size()) {
+        if (h[i] == '<') {
+            std::string head = toLowerUa(h.substr(i, 8));
+            size_t skipTo = std::string::npos;
+            if (startsWith(head, "<script")) { size_t e = h.find("</script>", i); skipTo = (e == std::string::npos) ? h.size() : e + 9; }
+            else if (startsWith(head, "<style")) { size_t e = h.find("</style>", i); skipTo = (e == std::string::npos) ? h.size() : e + 8; }
+            if (skipTo != std::string::npos) { i = skipTo; continue; }
+            size_t e = h.find('>', i);
+            i = (e == std::string::npos) ? h.size() : e + 1;
+            raw += '\n';
+        } else raw += h[i++];
+    }
+    const char* ents[][2] = { {"&nbsp;"," "}, {"&amp;","&"}, {"&quot;","\""}, {"&#39;","'"}, {"&lt;","<"}, {"&gt;",">"} };
+    for (size_t k = 0; k < 6; ++k) {
+        size_t p;
+        while ((p = raw.find(ents[k][0])) != std::string::npos) raw.replace(p, strlen(ents[k][0]), ents[k][1]);
+    }
+    std::string out, line;
+    for (size_t j = 0; j <= raw.size(); ++j) {
+        if (j == raw.size() || raw[j] == '\n') {
+            line = trim(line);
+            if (!line.empty()) { out += line; out += '\n'; }
+            line.clear();
+        } else line += raw[j];
+    }
+    return out;
+}
+
+// Шматок тексту від слів «група 1.1» / «черга 1.1» / «1.1»
+static std::string graphExtract(const std::string& text, const std::string& g) {
+    const char* keys[] = { "Група ", "група ", "Черга ", "черга ", "Підчерга ", "підчерга " };
+    size_t best = std::string::npos;
+    for (size_t k = 0; k < 6; ++k) {
+        size_t p = text.find(std::string(keys[k]) + g);
+        if (p != std::string::npos && (best == std::string::npos || p < best)) best = p;
+    }
+    if (best == std::string::npos) return "";
+    return shortText(text.substr(best), 900);
+}
+
+static std::string buildGraphText(const GraphSource& src, const std::string& g) {
+    std::string url = src.groupUrl;
+    size_t p = url.find("{g}");
+    if (p != std::string::npos) url.replace(p, 3, g);
+    std::string body = graphExtract(graphStripHtml(graphDownload(url)), g);
+    std::string head = std::string("💡 ") + src.title + " — група " + g + "\n\n";
+    if (body.empty())
+        return head + "😕 Не вдалося дістати графік автоматично (сайт мовчить або закритий для ботів).\n"
+                      "Глянь тут: " + src.pageUrl;
+    return head + body + "\n\n🔗 " + url;
+}
+
+static void sendGraphMenu(const std::string& token, long long chatId) {
+    std::vector<BtnRow> rows;
+    for (size_t i = 0; i < sizeof(GRAPH_SOURCES) / sizeof(GRAPH_SOURCES[0]); ++i)
+        rows.push_back(BtnRow(1, Btn(GRAPH_SOURCES[i].title, std::string("gr|s|") + GRAPH_SOURCES[i].code)));
+    rows.push_back(BtnRow(1, Btn("❌ Закрити", "gr|x")));
+    tgSendKb(token, chatId, "💡 Графік відключень — обери обленерго:", kbJson(rows));
+}
+
+static void handleGraphCallback(const std::string& token, const std::set<long long>& allowed,
+                                const std::string& chunk, size_t cbPos) {
+    const std::string idPat = "\"callback_query\":{\"id\":\"";
+    std::string cbId = readJsonString(chunk, cbPos + idPat.size() - 1);
+
+    const std::string chatPat = "\"chat\":{\"id\":";
+    size_t cp = chunk.find(chatPat, cbPos);
+    size_t mp = findKey(chunk, "message_id", cbPos);
+    size_t dp = chunk.rfind("\"data\":\"");
+    if (cp == std::string::npos || mp == std::string::npos || dp == std::string::npos || dp < cbPos) {
+        tgAnswerCb(token, cbId, "");
+        return;
+    }
+    long long chatId = std::strtoll(chunk.c_str() + cp + chatPat.size(), nullptr, 10);
+    long long msgId = std::strtoll(chunk.c_str() + mp, nullptr, 10);
+    std::string data = readJsonString(chunk, dp + 7);
+    if (!allowed.empty() && allowed.find(chatId) == allowed.end() && chatId < 0) return;
+    tgAnswerCb(token, cbId, "");
+
+    std::vector<std::string> parts = splitBar(data, 4);   // gr | cmd | обленерго | група
+    if (parts.size() < 2) return;
+    const std::string emptyKb = kbJson(std::vector<BtnRow>());
+    const std::string cmd = parts[1];
+
+    if (cmd == "x") { tgEditKb(token, chatId, msgId, "❌ Закрито.", emptyKb); return; }
+
+    if (cmd == "b") {   // назад до вибору обленерго
+        std::vector<BtnRow> rows;
+        for (size_t i = 0; i < sizeof(GRAPH_SOURCES) / sizeof(GRAPH_SOURCES[0]); ++i)
+            rows.push_back(BtnRow(1, Btn(GRAPH_SOURCES[i].title, std::string("gr|s|") + GRAPH_SOURCES[i].code)));
+        rows.push_back(BtnRow(1, Btn("❌ Закрити", "gr|x")));
+        tgEditKb(token, chatId, msgId, "💡 Графік відключень — обери обленерго:", kbJson(rows));
+        return;
+    }
+
+    if (parts.size() < 3) return;
+    const GraphSource* src = graphFindSource(parts[2]);
+    if (!src) return;
+
+    if (cmd == "s") {   // обрали обленерго -> кнопки груп
+        std::vector<BtnRow> rows;
+        BtnRow row;
+        for (size_t i = 0; i < sizeof(GRAPH_GROUPS) / sizeof(GRAPH_GROUPS[0]); ++i) {
+            row.push_back(Btn(GRAPH_GROUPS[i], std::string("gr|g|") + src->code + "|" + GRAPH_GROUPS[i]));
+            if (row.size() == 3) { rows.push_back(row); row.clear(); }
+        }
+        if (!row.empty()) rows.push_back(row);
+        BtnRow nav;
+        nav.push_back(Btn("◀ Назад", "gr|b"));
+        nav.push_back(Btn("❌ Закрити", "gr|x"));
+        rows.push_back(nav);
+        tgEditKb(token, chatId, msgId, std::string("💡 ") + src->title + " — обери свою групу:", kbJson(rows));
+        return;
+    }
+
+    if (cmd == "g" && parts.size() >= 4 && graphValidGroup(parts[3])) {   // обрали групу -> текст, кнопки зникають
+        tgEditKb(token, chatId, msgId, "⏳ Шукаю графік...", emptyKb);
+        tgEditKb(token, chatId, msgId, buildGraphText(*src, parts[3]), emptyKb);
+    }
+}
+
 // ======================= Ігнор (бан) користувачів =======================
 // У файлі ignored.txt лежать id та/або ніки (малими літерами), по одному в рядок. Діє в усіх чатах.
 static std::set<std::string> loadIgnored(const std::string& dataDir) {
@@ -3368,6 +3529,8 @@ int main() {
                     Member cbu;
                     if (chunk.find("\"data\":\"rl|") != std::string::npos)
                         handleRelayCallback(token, chunk, cbPos);
+                    else if (chunk.find("\"data\":\"gr|") != std::string::npos)
+                        handleGraphCallback(token, allowedChats, chunk, cbPos);
                     else if (parseUserAt(chunk, cbPos, cbu) && isIgnored(dataDir, cbu)) { /* ігноруємо */ }
                     else
                         handleDeadlineCallback(token, dataDir, allowedChats, chunk, cbPos);
@@ -3980,7 +4143,11 @@ int main() {
                     "🌅 11. Добрий ранок — привітатися з ботом;\n"
                     "🎬 12. Посилання на TikTok/Instagram — бот надішле відео або фото;\n"
                     "📊 13. Статистика — хто найактивніший, скільки стікерів, гіфок, повідомлень і відео від бота (Статистика @нік або Моя статистика — по одній людині);\n"
-                    "ℹ️ 14. Старт — показати цей список команд.");
+                    "💡 14. Графік — графік відключень (ЛьвівОбленерго / ПрикарпаттяОбленерго, обираєш кнопками);\n"
+                    "ℹ️ 15. Старт — показати цей список команд.");
+            }
+            else if (w0 == "графік" || w0 == "графіки" || w0 == "відключення" || w0 == "вимкнення" || w0 == "світло") {
+                sendGraphMenu(token, chatId);
             }
             else if (w0 == "дедлайн" || w0 == "дедлайни") {
                 sendMessage(token, chatId, formatDeadlines(loadDeadlines(dlPath)));

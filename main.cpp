@@ -3170,18 +3170,22 @@ static std::string graphExtract(const std::string& text, const std::string& g) {
     return graphCut(line, 500);
 }
 
-// Остання дата дд.мм.рррр у 700 символах перед позицією pos
+// Дата дд.мм.рррр перед позицією pos (до 4000 символів назад). Перевага — даті після слова «на» («графік на 02.12.2026»),
+// бо поруч може бути «оновлено 01.12.2026», яке до графіка не належить.
 static std::string graphFindDate(const std::string& t, size_t pos) {
-    size_t from = pos > 700 ? pos - 700 : 0;
-    std::string res;
+    size_t from = pos > 4000 ? pos - 4000 : 0;
+    std::string any, afterNa;
     for (size_t i = from; i + 10 <= pos && i + 10 <= t.size(); ++i) {
         if (std::isdigit((unsigned char)t[i]) && std::isdigit((unsigned char)t[i+1]) && t[i+2] == '.' &&
             std::isdigit((unsigned char)t[i+3]) && std::isdigit((unsigned char)t[i+4]) && t[i+5] == '.' &&
             std::isdigit((unsigned char)t[i+6]) && std::isdigit((unsigned char)t[i+7]) &&
-            std::isdigit((unsigned char)t[i+8]) && std::isdigit((unsigned char)t[i+9]))
-            res = t.substr(i, 10);
+            std::isdigit((unsigned char)t[i+8]) && std::isdigit((unsigned char)t[i+9])) {
+            std::string d = t.substr(i, 10);
+            any = d;
+            if (i >= 5 && t.compare(i - 5, 5, "на ") == 0) afterNa = d;
+        }
     }
-    return res;
+    return afterNa.empty() ? any : afterNa;
 }
 
 // ---- проміжки «без світла»: з/до, тривалість, статус зараз ----
@@ -3236,33 +3240,43 @@ static std::string graphDayBlock(const std::string& date, const GrIntervals& iv)
     if (!date.empty()) out += "📅 " + date + "\n";
     if (iv.empty()) return out + "🟢 Відключень не заплановано\n";
     for (size_t i = 0; i < iv.size(); ++i)
-        out += "🔴 " + graphHm(iv[i].first) + "-" + graphHm(iv[i].second) + "\n";
+        out += "🔴 " + graphHm(iv[i].first) + "-" +
+               ((iv[i].first == 0 && iv[i].second == 1440) ? std::string("24:00") : graphHm(iv[i].second)) + "\n";
     return out;
 }
 
 // ЛьвівОбленерго: у тексті є рядки «Група 3.1. Електроенергії немає з 09:30 до 13:00.»
+// Відповідь API містить багато днів/дублів: беремо лише блок із сьогоднішньою датою (по одному на дату).
 static std::string graphFormatLviv(const std::string& textIn, const std::string& g) {
     std::string text = textIn;
     for (size_t q; (q = text.find("\xC2\xA0")) != std::string::npos; ) text.replace(q, 2, " ");
     const std::string key = "Група " + g;
-    std::string out;
+    std::vector<std::pair<std::string, std::string> > blocks;   // (дата, готовий текст)
     std::set<std::string> seen;
+    bool anyDated = false;
     for (size_t p = text.find(key); p != std::string::npos; p = text.find(key, p + key.size())) {
         size_t nl = text.find('\n', p);
         std::string line = text.substr(p + key.size(), (nl == std::string::npos ? text.size() : nl) - (p + key.size()));
         line = trim(line);
         if (line.empty()) continue;
         std::string date = graphFindDate(text, p);
-        if (!date.empty() && date != graphToday()) { graphSkippedOther() = true; continue; }   // лише сьогодні
-        if (!seen.insert(date + "|" + line).second) continue;   // дублі
+        if (!date.empty()) { anyDated = true; if (!seen.insert(date).second) continue; }   // одна дата — один блок (перший)
+        else if (!seen.insert("|" + line).second) continue;                                 // дублі без дати
         GrIntervals iv = graphParseTimes(line);
-        if (iv.empty() && contains(line, "немає")) {            // є «немає», але часу не розібрали — показуємо рядок як є
-            if (!out.empty()) out += "\n";
-            out += (date.empty() ? "" : "📅 " + date + "\n") + std::string("🔴 ") + graphCut(line, 200) + "\n";
-            continue;
-        }
-        if (!out.empty()) out += "\n";
-        out += graphDayBlock(date, iv);
+        std::string blk;
+        if (iv.empty() && contains(line, "немає"))   // є «немає», але часу не розібрали — показуємо рядок як є
+            blk = (date.empty() ? "" : "📅 " + date + "\n") + std::string("🔴 ") + graphCut(line, 200) + "\n";
+        else
+            blk = graphDayBlock(date, iv);
+        blocks.push_back(std::make_pair(date, blk));
+    }
+    const std::string today = graphToday();
+    std::string out;
+    for (size_t i = 0; i < blocks.size(); ++i)
+        if (blocks[i].first == today) { if (!out.empty()) out += "\n"; out += blocks[i].second; }
+    if (out.empty()) {
+        if (anyDated) graphSkippedOther() = true;            // дати є, але не сьогоднішні
+        else if (!blocks.empty()) out = blocks[0].second;    // дат нема взагалі — показуємо лише перший (найсвіжіший) блок
     }
     return out;
 }

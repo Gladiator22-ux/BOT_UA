@@ -3067,6 +3067,14 @@ static std::string graphUnescape(const std::string& r) {
     return o;
 }
 
+// Обрізає рядок до n байт, не розрізаючи UTF-8 символ (shortText може розрізати — і Telegram відхиляє текст)
+static std::string graphCut(const std::string& s, size_t n) {
+    if (s.size() <= n) return s;
+    size_t k = n;
+    while (k > 0 && ((unsigned char)s[k] & 0xC0) == 0x80) --k;
+    return s.substr(0, k) + "…";
+}
+
 static std::string& graphLastInfo() { static std::string s; return s; }   // «HTTP 200, 1234 байт» — для діагностики
 
 static std::string graphDownload(const std::string& url) {
@@ -3139,7 +3147,7 @@ static std::string graphExtract(const std::string& text, const std::string& g) {
     size_t nl = text.find('\n', best);
     std::string line = text.substr(best, (nl == std::string::npos ? text.size() : nl) - best);
     if (line.size() < 25) line = text.substr(best);   // рядок закороткий — беремо більше
-    return shortText(line, 500);
+    return graphCut(line, 500);
 }
 
 // Остання дата дд.мм.рррр у 700 символах перед позицією pos
@@ -3156,23 +3164,98 @@ static std::string graphFindDate(const std::string& t, size_t pos) {
     return res;
 }
 
+// ---- проміжки «без світла»: з/до, тривалість, статус зараз ----
+typedef std::vector<std::pair<int, int> > GrIntervals;   // хвилини від початку доби
+
+// Дістає всі часи гг:хв з рядка і складає пари (з, до): «з 09:30 до 13:00», «15:30-19:00»
+static GrIntervals graphParseTimes(const std::string& s) {
+    std::vector<int> t;
+    for (size_t i = 0; i + 4 < s.size(); ++i) {
+        if (std::isdigit((unsigned char)s[i]) && std::isdigit((unsigned char)s[i+1]) && s[i+2] == ':' &&
+            std::isdigit((unsigned char)s[i+3]) && std::isdigit((unsigned char)s[i+4])) {
+            t.push_back((s[i]-'0')*600 + (s[i+1]-'0')*60 + (s[i+3]-'0')*10 + (s[i+4]-'0'));
+            i += 4;
+        }
+    }
+    GrIntervals v;
+    for (size_t k = 0; k + 1 < t.size(); k += 2) {
+        int a = t[k], b = t[k+1];
+        if (b <= a) b += 1440;   // «22:00-00:00»
+        v.push_back(std::make_pair(a, b));
+    }
+    return v;
+}
+
+static std::string graphHm(int m) {
+    m %= 1440;
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%02d:%02d", m / 60, m % 60);
+    return buf;
+}
+
+static std::string graphDur(int m) {
+    int h = m / 60, mm = m % 60;
+    if (h > 0 && mm > 0) return std::to_string(h) + " год " + std::to_string(mm) + " хв";
+    if (h > 0) return std::to_string(h) + " год";
+    return std::to_string(mm) + " хв";
+}
+
+// Блок для однієї дати: проміжки, разом, статус зараз (лише якщо дата = сьогодні)
+static std::string graphDayBlock(const std::string& date, const GrIntervals& iv) {
+    std::string out;
+    if (!date.empty()) out += "📅 " + date + "\n";
+    if (iv.empty()) return out + "🟢 Відключень не заплановано\n";
+    int total = 0;
+    for (size_t i = 0; i < iv.size(); ++i) {
+        int len = iv[i].second - iv[i].first;
+        total += len;
+        out += "🔴 з " + graphHm(iv[i].first) + " до " + graphHm(iv[i].second) + " — " + graphDur(len) + "\n";
+    }
+    if (iv.size() > 1) out += "⏱ Разом без світла: " + graphDur(total) + "\n";
+
+    time_t now = time(nullptr);
+    tm lt = *localtime(&now);
+    char today[16];
+    strftime(today, sizeof(today), "%d.%m.%Y", &lt);
+    if (date == today) {
+        int nowM = lt.tm_hour * 60 + lt.tm_min;
+        bool done = false;
+        for (size_t i = 0; i < iv.size() && !done; ++i) {
+            if (nowM >= iv[i].first && nowM < iv[i].second) {
+                out += "⚡ Зараз світла немає — буде о " + graphHm(iv[i].second) + " (ще " + graphDur(iv[i].second - nowM) + ")\n";
+                done = true;
+            } else if (iv[i].first > nowM) {
+                out += "💡 Зараз світло є — вимкнуть о " + graphHm(iv[i].first) + " (через " + graphDur(iv[i].first - nowM) + ")\n";
+                done = true;
+            }
+        }
+        if (!done) out += "💡 Сьогодні більше відключень немає\n";
+    }
+    return out;
+}
+
 // ЛьвівОбленерго: у тексті є рядки «Група 3.1. Електроенергії немає з 09:30 до 13:00.»
 static std::string graphFormatLviv(const std::string& textIn, const std::string& g) {
     std::string text = textIn;
     for (size_t q; (q = text.find("\xC2\xA0")) != std::string::npos; ) text.replace(q, 2, " ");
     const std::string key = "Група " + g;
-    std::string out, lastDate;
+    std::string out;
     std::set<std::string> seen;
     for (size_t p = text.find(key); p != std::string::npos; p = text.find(key, p + key.size())) {
         size_t nl = text.find('\n', p);
         std::string line = text.substr(p + key.size(), (nl == std::string::npos ? text.size() : nl) - (p + key.size()));
-        while (!line.empty() && (line[0] == '.' || line[0] == ':' || line[0] == ' ')) line.erase(0, 1);
         line = trim(line);
         if (line.empty()) continue;
         std::string date = graphFindDate(text, p);
         if (!seen.insert(date + "|" + line).second) continue;   // дублі
-        if (!date.empty() && date != lastDate) { out += (out.empty() ? "" : "\n") + std::string("📅 ") + date + "\n"; lastDate = date; }
-        out += (contains(line, "немає") ? "🔴 " : "🟢 ") + shortText(line, 200) + "\n";
+        GrIntervals iv = graphParseTimes(line);
+        if (iv.empty() && contains(line, "немає")) {            // є «немає», але часу не розібрали — показуємо рядок як є
+            if (!out.empty()) out += "\n";
+            out += (date.empty() ? "" : "📅 " + date + "\n") + std::string("🔴 ") + graphCut(line, 200) + "\n";
+            continue;
+        }
+        if (!out.empty()) out += "\n";
+        out += graphDayBlock(date, iv);
     }
     return out;
 }
@@ -3186,15 +3269,14 @@ static std::string graphFormatIf(const std::string& json) {
         size_t next = json.find(kDate, p + kDate.size());
         std::string seg = json.substr(p, (next == std::string::npos ? json.size() : next) - p);
         std::string date = readJsonString(seg, kDate.size() - 1);
-        if (!out.empty()) out += "\n";
-        out += "📅 " + date + "\n";
-        bool any = false;
+        GrIntervals iv;
         const std::string kHours = "\"shutdownHours\":\"";
         for (size_t h = seg.find(kHours); h != std::string::npos; h = seg.find(kHours, h + kHours.size())) {
-            out += "🔴 " + readJsonString(seg, h + kHours.size() - 1) + "\n";
-            any = true;
+            GrIntervals one = graphParseTimes(readJsonString(seg, h + kHours.size() - 1));
+            iv.insert(iv.end(), one.begin(), one.end());
         }
-        if (!any) out += "🟢 Відключень не заплановано\n";
+        if (!out.empty()) out += "\n";
+        out += graphDayBlock(date, iv);
         const std::string kCr = "\"createdAt\":\"";
         size_t c = seg.find(kCr);
         if (c != std::string::npos) out += "🕒 оновлено " + readJsonString(seg, c + kCr.size() - 1) + "\n";
@@ -3216,8 +3298,8 @@ static std::string buildGraphText(const GraphSource& src, const std::string& g) 
         return head + "😕 Не вдалося дістати графік автоматично.\n"
                       "Глянь тут: " + src.pageUrl + "\n\n"
                       "ℹ️ Відповідь сайту: " + graphLastInfo() + "\n" +
-                      shortText(trim(raw.substr(0, 300)), 200);
-    return head + trim(body) + "\n\n🔗 " + src.pageUrl;
+                      graphCut(trim(raw.substr(0, 400)), 200);
+    return head + trim(body) + "\n\n📡 Джерело: " + src.pageUrl;
 }
 
 static void sendGraphMenu(const std::string& token, long long chatId) {
@@ -3285,7 +3367,11 @@ static void handleGraphCallback(const std::string& token, const std::set<long lo
 
     if (cmd == "g" && parts.size() >= 4 && graphValidGroup(parts[3])) {   // обрали групу -> текст, кнопки зникають
         tgEditKb(token, chatId, msgId, "⏳ Шукаю графік...", emptyKb);
-        tgEditKb(token, chatId, msgId, buildGraphText(*src, parts[3]), emptyKb);
+        std::string txt = buildGraphText(*src, parts[3]);
+        if (txt.size() > 3800) txt = graphCut(txt, 3800);
+        if (!tgEditKb(token, chatId, msgId, txt, emptyKb))
+            tgEditKb(token, chatId, msgId, std::string("💡 ") + src->title + " — " + parts[3] +
+                     "\n😕 Не вдалося показати графік.\nГлянь тут: " + src->pageUrl, emptyKb);
     }
 }
 

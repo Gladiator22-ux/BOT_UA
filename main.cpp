@@ -3030,7 +3030,7 @@ struct GraphSource {
     const char* pageUrl;    // загальна сторінка (запасне посилання)
 };
 static const GraphSource GRAPH_SOURCES[] = {
-    { "L", "ЛьвівОбленерго",        "https://lviv.energy-ua.info/grupa/{g}", "https://lviv.energy-ua.info/" },
+    { "L", "ЛьвівОбленерго",        "https://api.loe.lviv.ua/api/menus?page=1&type=photo-grafic", "https://poweron.loe.lviv.ua/" },
     { "P", "ПрикарпаттяОбленерго",  "https://svitlo.oe.if.ua/",              "https://oe.if.ua/uk" }
 };
 static const char* const GRAPH_GROUPS[] = { "1.1","1.2","2.1","2.2","3.1","3.2","4.1","4.2","5.1","5.2","6.1","6.2" };
@@ -3053,6 +3053,13 @@ static std::string graphDownload(const std::string& url) {
     system(cmd.c_str());
     std::string r = readTextFile(tmp);
     remove(tmp.c_str());
+    // якщо це JSON — розекранувати \n, \u003C, \/ , \"
+    const char* esc[][2] = { {"\\u003C","<"}, {"\\u003c","<"}, {"\\u003E",">"}, {"\\u003e",">"},
+                             {"\\n","\n"}, {"\\r",""}, {"\\/","/"}, {"\\\"","\""} };
+    for (size_t k = 0; k < 8; ++k) {
+        size_t p;
+        while ((p = r.find(esc[k][0])) != std::string::npos) r.replace(p, strlen(esc[k][0]), esc[k][1]);
+    }
     return r;
 }
 
@@ -3097,7 +3104,10 @@ static std::string graphExtract(const std::string& text, const std::string& g) {
         if (p != std::string::npos && (best == std::string::npos || p < best)) best = p;
     }
     if (best == std::string::npos) return "";
-    return shortText(text.substr(best), 900);
+    size_t nl = text.find('\n', best);
+    std::string line = text.substr(best, (nl == std::string::npos ? text.size() : nl) - best);
+    if (line.size() < 25) line = text.substr(best);   // рядок закороткий — беремо більше
+    return shortText(line, 500);
 }
 
 static std::string buildGraphText(const GraphSource& src, const std::string& g) {
@@ -3109,7 +3119,7 @@ static std::string buildGraphText(const GraphSource& src, const std::string& g) 
     if (body.empty())
         return head + "😕 Не вдалося дістати графік автоматично (сайт мовчить або закритий для ботів).\n"
                       "Глянь тут: " + src.pageUrl;
-    return head + body + "\n\n🔗 " + url;
+    return head + body + "\n\n🔗 " + src.pageUrl;
 }
 
 static void sendGraphMenu(const std::string& token, long long chatId) {

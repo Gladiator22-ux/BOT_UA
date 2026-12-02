@@ -1834,8 +1834,8 @@ static bool downloadVideo(const std::string& url, const std::string& outFile,
 #endif
     // bv*+ba/b — найкраще відео + найкращий звук (Instagram часто віддає їх окремо), інакше готовий файл;
     // -S віддає перевагу H.264 (його Telegram програє без перекодування)
-    cmd += "yt-dlp --no-playlist --no-warnings -q --socket-timeout 20 --retries 3 --max-filesize 400M "
-           "--merge-output-format mp4 -f \"bv*+ba/b\" -S \"vcodec:h264,res:1080,acodec:m4a\" "
+    cmd += "yt-dlp --no-playlist --no-warnings -q --socket-timeout 20 --retries 3 --max-filesize 100M "
+           "--merge-output-format mp4 -f \"bv*+ba/b\" -S \"vcodec:h264,res:720,acodec:m4a\" "
            "-o \"" + outFile + "\" ";
     if (impersonate) cmd += "--impersonate chrome ";
     if (!cookies.empty()) cmd += "--cookies \"" + cookies + "\" ";
@@ -2088,7 +2088,7 @@ static VideoInfo probeVideo(const std::string& f) {
 
 static std::string ffmpegPrefix() {
 #ifndef _WIN32
-    return "timeout 900 ";
+    return "timeout 900 nice -n 10 ";
 #else
     return "";
 #endif
@@ -2115,7 +2115,7 @@ static bool makeTelegramVideo(const std::string& in, const std::string& out, std
     bool bounded = sz > TG_VIDEO_LIMIT;   // потрібно стиснути за розміром
     int vk = 0;
     for (int attempt = 0; attempt < 3; ++attempt) {
-        std::string rate, maxSide = "1920";
+        std::string rate, maxSide = "1280";
         if (bounded) {
             if (vi.dur < 1) { err = "відео завелике, а тривалість невідома — не можу стиснути"; return false; }
             if (vk == 0) vk = (int)((double)TG_VIDEO_TARGET * 8.0 / 1000.0 / vi.dur) - 128;
@@ -2130,7 +2130,7 @@ static bool makeTelegramVideo(const std::string& in, const std::string& out, std
         std::string vf = "scale='if(gt(iw,ih),min(" + maxSide + ",iw),-2)':'if(gt(iw,ih),-2,min(" + maxSide +
                          ",ih))',scale=trunc(iw/2)*2:trunc(ih/2)*2";
         std::string cmd = ffmpegPrefix() + "ffmpeg -y -v error -i \"" + in + "\" -map 0:v:0 -map 0:a:0? -vf \"" + vf +
-                          "\" -c:v libx264 -preset veryfast -pix_fmt yuv420p " + rate +
+                          "\" -threads 1 -c:v libx264 -preset veryfast -pix_fmt yuv420p " + rate +
                           "-c:a aac -b:a 128k -ac 2 -movflags +faststart \"" + out + "\"";
         std::cout << "🎞 Перекодовую відео (спроба " << (attempt + 1) << ")" << std::endl;
         system(cmd.c_str());
@@ -2150,7 +2150,7 @@ static bool fetchMediaItem(const MediaItem& it, std::vector<std::string>& trash,
     std::string raw = tmpName(it.isVideo ? "mv_" : "mi_") + (it.isVideo ? ".mp4" : ".img");
     trash.push_back(raw);
     const int tmo = it.isVideo ? 240 : 90;
-    const long long maxBytes = it.isVideo ? 400000000LL : 40000000LL;
+    const long long maxBytes = it.isVideo ? 100000000LL : 40000000LL;
     bool got = downloadFileCurl(it.url, raw, tmo, maxBytes, referer);
     if (!got && !referer.empty()) got = downloadFileCurl(it.url, raw, tmo, maxBytes, "");   // раптом Referer лише заважає
     if (!got) {

@@ -1830,11 +1830,11 @@ static bool downloadVideo(const std::string& url, const std::string& outFile,
     std::string errFile = tmpName("err_");
     std::string cmd;
 #ifndef _WIN32
-    cmd = "timeout 300 ";
+    cmd = "timeout 300 nice -n 10 ";
 #endif
     // bv*+ba/b — найкраще відео + найкращий звук (Instagram часто віддає їх окремо), інакше готовий файл;
     // -S віддає перевагу H.264 (його Telegram програє без перекодування)
-    cmd += "yt-dlp --no-playlist --no-warnings -q --socket-timeout 20 --retries 3 --max-filesize 100M "
+    cmd += "yt-dlp --no-playlist --no-warnings -q --socket-timeout 20 --retries 1 --max-filesize 100M "
            "--merge-output-format mp4 -f \"bv*+ba/b\" -S \"vcodec:h264,res:720,acodec:m4a\" "
            "-o \"" + outFile + "\" ";
     if (impersonate) cmd += "--impersonate chrome ";
@@ -2212,35 +2212,33 @@ static bool tryYtdlpVideo(const std::string& url, const std::string& cookies, bo
 static int gatherTikTok(const std::string& url, std::vector<std::string>& trash,
                         std::vector<PreparedMedia>& out, std::string& err) {
     const bool photoLink = contains(url, "/photo/");
-    if (!photoLink) {
-        // 1) yt-dlp з імітацією браузера (потрібен curl_cffi), 2) yt-dlp без неї
-        if (tryYtdlpVideo(url, "", true, trash, out, err)) return 1;
-        std::cout << "↪️ yt-dlp не впорався з TikTok, пробую запасний варіант (tikwm)" << std::endl;
-    }
-    // 3) tikwm: фото-пост (слайдшоу) або відео без вотермарки
+    // 1) tikwm — легкий варіант (лише curl, майже без пам'яті): фото-пости і відео без вотермарки
     std::string resp;
-    if (!tikwmQuery(url, resp)) {
+    if (tikwmQuery(url, resp)) {
+        std::vector<std::string> imgs = extractTikwmImages(resp);
+        if (!imgs.empty()) {
+            std::vector<MediaItem> items;
+            for (size_t i = 0; i < imgs.size(); ++i) items.push_back(MediaItem(imgs[i], false));
+            return downloadItems(items, trash, out, err, "https://www.tiktok.com/");   // CDN TikTok без Referer інколи дає 403
+        }
+        // відео: спершу звичайне (менше), потім HD
+        const char* const keys[2] = { "play", "hdplay" };
+        for (int k = 0; k < 2; ++k) {
+            std::string u = tikwmField(resp, keys[k]);
+            if (!safeMediaUrl(u)) continue;
+            std::vector<MediaItem> items(1, MediaItem(u, true));
+            std::string e;
+            if (downloadItems(items, trash, out, e) > 0 && !out.empty()) return 1;
+            err += "\ntikwm: " + e;
+        }
+        if (err.empty()) err = "tikwm: нічого не знайдено";
+    } else {
         err += "\ntikwm: " + (trim(resp).empty() ? std::string("немає відповіді (мережа або блокування)") : shortText(resp, 150));
-        if (photoLink && tryYtdlpVideo(url, "", true, trash, out, err)) return 1;
-        return 0;
     }
-    std::vector<std::string> imgs = extractTikwmImages(resp);
-    if (!imgs.empty()) {
-        std::vector<MediaItem> items;
-        for (size_t i = 0; i < imgs.size(); ++i) items.push_back(MediaItem(imgs[i], false));
-        return downloadItems(items, trash, out, err, "https://www.tiktok.com/");   // CDN TikTok без Referer інколи дає 403
-    }
-    // відео: спершу звичайне (менше), потім HD
-    const char* const keys[2] = { "play", "hdplay" };
-    for (int k = 0; k < 2; ++k) {
-        std::string u = tikwmField(resp, keys[k]);
-        if (!safeMediaUrl(u)) continue;
-        std::vector<MediaItem> items(1, MediaItem(u, true));
-        std::string e;
-        if (downloadItems(items, trash, out, e) > 0 && !out.empty()) return 1;
-        err += "\ntikwm: " + e;
-    }
-    if (err.empty()) err = "tikwm: нічого не знайдено";
+    // 2) запасний варіант — важкий yt-dlp (Python), лише якщо tikwm не впорався
+    std::cout << "↪️ tikwm не впорався з TikTok, пробую yt-dlp" << std::endl;
+    (void)photoLink;
+    if (tryYtdlpVideo(url, "", true, trash, out, err)) return 1;
     return 0;
 }
 

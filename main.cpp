@@ -3235,32 +3235,8 @@ static std::string graphDayBlock(const std::string& date, const GrIntervals& iv)
     std::string out;
     if (!date.empty()) out += "📅 " + date + "\n";
     if (iv.empty()) return out + "🟢 Відключень не заплановано\n";
-    int total = 0;
-    for (size_t i = 0; i < iv.size(); ++i) {
-        int len = iv[i].second - iv[i].first;
-        total += len;
-        out += "🔴 з " + graphHm(iv[i].first) + " до " + graphHm(iv[i].second) + " — " + graphDur(len) + "\n";
-    }
-    if (iv.size() > 1) out += "⏱ Разом без світла: " + graphDur(total) + "\n";
-
-    time_t now = time(nullptr);
-    tm lt = *localtime(&now);
-    char today[16];
-    strftime(today, sizeof(today), "%d.%m.%Y", &lt);
-    if (date == today) {
-        int nowM = lt.tm_hour * 60 + lt.tm_min;
-        bool done = false;
-        for (size_t i = 0; i < iv.size() && !done; ++i) {
-            if (nowM >= iv[i].first && nowM < iv[i].second) {
-                out += "⚡ Зараз світла немає — буде о " + graphHm(iv[i].second) + " (ще " + graphDur(iv[i].second - nowM) + ")\n";
-                done = true;
-            } else if (iv[i].first > nowM) {
-                out += "💡 Зараз світло є — вимкнуть о " + graphHm(iv[i].first) + " (через " + graphDur(iv[i].first - nowM) + ")\n";
-                done = true;
-            }
-        }
-        if (!done) out += "💡 Сьогодні більше відключень немає\n";
-    }
+    for (size_t i = 0; i < iv.size(); ++i)
+        out += "🔴 " + graphHm(iv[i].first) + "-" + graphHm(iv[i].second) + "\n";
     return out;
 }
 
@@ -3328,13 +3304,13 @@ static std::string buildGraphText(const GraphSource& src, const std::string& g) 
     else                              body = graphFormatLviv(graphStripHtml(raw), g);
     std::string head = std::string("💡 ") + src.title + " — " + (std::string(src.code) == "P" ? "черга " : "група ") + g + "\n\n";
     if (body.empty() && graphSkippedOther())
-        return head + "📅 " + graphToday() + "\n🟢 На сьогодні графіка відключень немає (або його ще не опублікували).\n\n📡 Джерело: " + src.pageUrl;
+        return head + "📅 " + graphToday() + "\n🟢 На сьогодні графіка відключень немає (або його ще не опублікували).\n\n🔗 " + src.pageUrl;
     if (body.empty())
         return head + "😕 Не вдалося дістати графік автоматично.\n"
                       "Глянь тут: " + src.pageUrl + "\n\n"
                       "ℹ️ Відповідь сайту: " + graphLastInfo() + "\n" +
                       graphCut(trim(raw.substr(0, 400)), 200);
-    return head + trim(body) + "\n\n📡 Джерело: " + src.pageUrl;
+    return head + trim(body) + "\n\n🔗 " + src.pageUrl;
 }
 
 static void sendGraphMenu(const std::string& token, long long chatId) {

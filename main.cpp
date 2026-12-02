@@ -3047,20 +3047,33 @@ static bool graphValidGroup(const std::string& g) {
     return false;
 }
 
+// JSON -> текст за один прохід (\n, \/, \", \uXXXX). Один прохід — щоб не гальмувало на великих відповідях.
+static std::string graphUnescape(const std::string& r) {
+    std::string o;
+    o.reserve(r.size());
+    for (size_t i = 0; i < r.size(); ++i) {
+        if (r[i] != '\\' || i + 1 >= r.size()) { o += r[i]; continue; }
+        char c = r[++i];
+        if (c == 'n') o += '\n';
+        else if (c == 't') o += ' ';
+        else if (c == 'r') {}
+        else if (c == 'u' && i + 4 < r.size()) {
+            unsigned cp = (unsigned)std::strtoul(r.substr(i + 1, 4).c_str(), nullptr, 16);
+            i += 4;
+            if (cp < 0xD800 || cp > 0xDFFF) appendUtf8(o, cp);
+        }
+        else o += c;   // решта символів як є
+    }
+    return o;
+}
+
 static std::string graphDownload(const std::string& url) {
     std::string tmp = tmpName("gr_");
     std::string cmd = "curl -s -L --max-time 25 -A \"Mozilla/5.0\" \"" + url + "\" > " + tmp;
     system(cmd.c_str());
     std::string r = readTextFile(tmp);
     remove(tmp.c_str());
-    // якщо це JSON — розекранувати \n, \u003C, \/ , \"
-    const char* esc[][2] = { {"\\u003C","<"}, {"\\u003c","<"}, {"\\u003E",">"}, {"\\u003e",">"},
-                             {"\\n","\n"}, {"\\r",""}, {"\\/","/"}, {"\\\"","\""} };
-    for (size_t k = 0; k < 8; ++k) {
-        size_t p;
-        while ((p = r.find(esc[k][0])) != std::string::npos) r.replace(p, strlen(esc[k][0]), esc[k][1]);
-    }
-    return r;
+    return graphUnescape(r);
 }
 
 // HTML -> простий текст (кожен тег = перенос рядка, порожні рядки прибираємо)
@@ -3079,10 +3092,20 @@ static std::string graphStripHtml(const std::string& h) {
             raw += '\n';
         } else raw += h[i++];
     }
-    const char* ents[][2] = { {"&nbsp;"," "}, {"&amp;","&"}, {"&quot;","\""}, {"&#39;","'"}, {"&lt;","<"}, {"&gt;",">"} };
-    for (size_t k = 0; k < 6; ++k) {
-        size_t p;
-        while ((p = raw.find(ents[k][0])) != std::string::npos) raw.replace(p, strlen(ents[k][0]), ents[k][1]);
+    {
+        static const char* const ents[][2] = { {"&nbsp;"," "}, {"&amp;","&"}, {"&quot;","\""}, {"&#39;","'"}, {"&lt;","<"}, {"&gt;",">"} };
+        std::string dec;
+        dec.reserve(raw.size());
+        for (size_t j = 0; j < raw.size(); ) {
+            bool hit = false;
+            if (raw[j] == '&')
+                for (size_t k = 0; k < 6 && !hit; ++k) {
+                    size_t L = strlen(ents[k][0]);
+                    if (raw.compare(j, L, ents[k][0]) == 0) { dec += ents[k][1]; j += L; hit = true; }
+                }
+            if (!hit) dec += raw[j++];
+        }
+        raw.swap(dec);
     }
     std::string out, line;
     for (size_t j = 0; j <= raw.size(); ++j) {

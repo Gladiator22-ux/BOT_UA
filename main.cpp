@@ -3067,12 +3067,21 @@ static std::string graphUnescape(const std::string& r) {
     return o;
 }
 
+static std::string& graphLastInfo() { static std::string s; return s; }   // «HTTP 200, 1234 байт» — для діагностики
+
 static std::string graphDownload(const std::string& url) {
-    std::string tmp = tmpName("gr_");
-    std::string cmd = "curl -s -L --max-time 25 -A \"Mozilla/5.0\" \"" + url + "\" > " + tmp;
+    std::string tmp = tmpName("gr_"), codeFile = tmpName("grc_");
+    std::string cmd = "curl -s -L --max-time 25 "
+                      "-A \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36\" "
+                      "-H \"Accept: application/json, text/plain, */*\" -H \"Accept-Language: uk-UA,uk;q=0.9\" "
+                      "-e \"https://poweron.loe.lviv.ua/\" "
+                      "-o " + tmp + " -w \"%{http_code}\" \"" + url + "\" > " + codeFile;
     system(cmd.c_str());
+    std::string code = readTextFile(codeFile);
+    remove(codeFile.c_str());
     std::string r = readTextFile(tmp);
     remove(tmp.c_str());
+    graphLastInfo() = "HTTP " + (code.empty() ? std::string("?") : code) + ", " + std::to_string(r.size()) + " байт";
     return graphUnescape(r);
 }
 
@@ -3148,7 +3157,9 @@ static std::string graphFindDate(const std::string& t, size_t pos) {
 }
 
 // ЛьвівОбленерго: у тексті є рядки «Група 3.1. Електроенергії немає з 09:30 до 13:00.»
-static std::string graphFormatLviv(const std::string& text, const std::string& g) {
+static std::string graphFormatLviv(const std::string& textIn, const std::string& g) {
+    std::string text = textIn;
+    for (size_t q; (q = text.find("\xC2\xA0")) != std::string::npos; ) text.replace(q, 2, " ");
     const std::string key = "Група " + g;
     std::string out, lastDate;
     std::set<std::string> seen;
@@ -3202,8 +3213,10 @@ static std::string buildGraphText(const GraphSource& src, const std::string& g) 
     else                              body = graphFormatLviv(graphStripHtml(raw), g);
     std::string head = std::string("💡 ") + src.title + " — " + (std::string(src.code) == "P" ? "черга " : "група ") + g + "\n\n";
     if (body.empty())
-        return head + "😕 Не вдалося дістати графік автоматично (сайт мовчить, або для цієї групи графіка немає).\n"
-                      "Глянь тут: " + src.pageUrl;
+        return head + "😕 Не вдалося дістати графік автоматично.\n"
+                      "Глянь тут: " + src.pageUrl + "\n\n"
+                      "ℹ️ Відповідь сайту: " + graphLastInfo() + "\n" +
+                      shortText(trim(raw.substr(0, 300)), 200);
     return head + trim(body) + "\n\n🔗 " + src.pageUrl;
 }
 

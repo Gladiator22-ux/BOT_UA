@@ -3031,7 +3031,7 @@ struct GraphSource {
 };
 static const GraphSource GRAPH_SOURCES[] = {
     { "L", "ЛьвівОбленерго",        "https://api.loe.lviv.ua/api/menus?page=1&type=photo-grafic", "https://poweron.loe.lviv.ua/" },
-    { "P", "ПрикарпаттяОбленерго",  "https://svitlo.oe.if.ua/",              "https://oe.if.ua/uk" }
+    { "P", "ПрикарпаттяОбленерго",  "https://be-svitlo.oe.if.ua/schedule-by-queue?queue={g}", "https://svitlo.oe.if.ua/" }
 };
 static const char* const GRAPH_GROUPS[] = { "1.1","1.2","2.1","2.2","3.1","3.2","4.1","4.2","5.1","5.2","6.1","6.2" };
 
@@ -3133,16 +3133,78 @@ static std::string graphExtract(const std::string& text, const std::string& g) {
     return shortText(line, 500);
 }
 
+// Остання дата дд.мм.рррр у 700 символах перед позицією pos
+static std::string graphFindDate(const std::string& t, size_t pos) {
+    size_t from = pos > 700 ? pos - 700 : 0;
+    std::string res;
+    for (size_t i = from; i + 10 <= pos && i + 10 <= t.size(); ++i) {
+        if (std::isdigit((unsigned char)t[i]) && std::isdigit((unsigned char)t[i+1]) && t[i+2] == '.' &&
+            std::isdigit((unsigned char)t[i+3]) && std::isdigit((unsigned char)t[i+4]) && t[i+5] == '.' &&
+            std::isdigit((unsigned char)t[i+6]) && std::isdigit((unsigned char)t[i+7]) &&
+            std::isdigit((unsigned char)t[i+8]) && std::isdigit((unsigned char)t[i+9]))
+            res = t.substr(i, 10);
+    }
+    return res;
+}
+
+// ЛьвівОбленерго: у тексті є рядки «Група 3.1. Електроенергії немає з 09:30 до 13:00.»
+static std::string graphFormatLviv(const std::string& text, const std::string& g) {
+    const std::string key = "Група " + g;
+    std::string out, lastDate;
+    std::set<std::string> seen;
+    for (size_t p = text.find(key); p != std::string::npos; p = text.find(key, p + key.size())) {
+        size_t nl = text.find('\n', p);
+        std::string line = text.substr(p + key.size(), (nl == std::string::npos ? text.size() : nl) - (p + key.size()));
+        while (!line.empty() && (line[0] == '.' || line[0] == ':' || line[0] == ' ')) line.erase(0, 1);
+        line = trim(line);
+        if (line.empty()) continue;
+        std::string date = graphFindDate(text, p);
+        if (!seen.insert(date + "|" + line).second) continue;   // дублі
+        if (!date.empty() && date != lastDate) { out += (out.empty() ? "" : "\n") + std::string("📅 ") + date + "\n"; lastDate = date; }
+        out += (contains(line, "немає") ? "🔴 " : "🟢 ") + shortText(line, 200) + "\n";
+    }
+    return out;
+}
+
+// ПрикарпаттяОбленерго: JSON [{"eventDate":"20.11.2026","queues":{"2.2":[{"shutdownHours":"15:30-19:00",...}]},"createdAt":"..."}]
+static std::string graphFormatIf(const std::string& json) {
+    const std::string kDate = "\"eventDate\":\"";
+    std::string out;
+    size_t p = json.find(kDate);
+    while (p != std::string::npos) {
+        size_t next = json.find(kDate, p + kDate.size());
+        std::string seg = json.substr(p, (next == std::string::npos ? json.size() : next) - p);
+        std::string date = readJsonString(seg, kDate.size() - 1);
+        if (!out.empty()) out += "\n";
+        out += "📅 " + date + "\n";
+        bool any = false;
+        const std::string kHours = "\"shutdownHours\":\"";
+        for (size_t h = seg.find(kHours); h != std::string::npos; h = seg.find(kHours, h + kHours.size())) {
+            out += "🔴 " + readJsonString(seg, h + kHours.size() - 1) + "\n";
+            any = true;
+        }
+        if (!any) out += "🟢 Відключень не заплановано\n";
+        const std::string kCr = "\"createdAt\":\"";
+        size_t c = seg.find(kCr);
+        if (c != std::string::npos) out += "🕒 оновлено " + readJsonString(seg, c + kCr.size() - 1) + "\n";
+        p = next;
+    }
+    return out;
+}
+
 static std::string buildGraphText(const GraphSource& src, const std::string& g) {
     std::string url = src.groupUrl;
     size_t p = url.find("{g}");
     if (p != std::string::npos) url.replace(p, 3, g);
-    std::string body = graphExtract(graphStripHtml(graphDownload(url)), g);
-    std::string head = std::string("💡 ") + src.title + " — група " + g + "\n\n";
+    std::string raw = graphDownload(url);
+    std::string body;
+    if (std::string(src.code) == "P") body = graphFormatIf(raw);
+    else                              body = graphFormatLviv(graphStripHtml(raw), g);
+    std::string head = std::string("💡 ") + src.title + " — " + (std::string(src.code) == "P" ? "черга " : "група ") + g + "\n\n";
     if (body.empty())
-        return head + "😕 Не вдалося дістати графік автоматично (сайт мовчить або закритий для ботів).\n"
+        return head + "😕 Не вдалося дістати графік автоматично (сайт мовчить, або для цієї групи графіка немає).\n"
                       "Глянь тут: " + src.pageUrl;
-    return head + body + "\n\n🔗 " + src.pageUrl;
+    return head + trim(body) + "\n\n🔗 " + src.pageUrl;
 }
 
 static void sendGraphMenu(const std::string& token, long long chatId) {

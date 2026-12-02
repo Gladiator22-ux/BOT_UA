@@ -1823,6 +1823,14 @@ static std::string resolveUrl(const std::string& url, const std::string& source)
     return url;
 }
 
+// Важке перекодування (libx264) на слабкому сервері з'їдає весь CPU і пам'ять, тому за замовчуванням воно ВИМКНЕНЕ:
+// бот шле лише ті відео, що вже підходять Telegram (H.264, до ~49 МБ), або дешево переупаковує їх.
+// Увімкнути перекодування: змінна середовища ALLOW_TRANSCODE=1 (потрібен потужніший сервер).
+static bool allowTranscode() {
+    static const bool v = (getEnv("ALLOW_TRANSCODE") == "1");
+    return v;
+}
+
 // ---------- yt-dlp ----------
 // err — остання рядок помилки від yt-dlp (для діагностики)
 static bool downloadVideo(const std::string& url, const std::string& outFile,
@@ -1834,7 +1842,7 @@ static bool downloadVideo(const std::string& url, const std::string& outFile,
 #endif
     // bv*+ba/b — найкраще відео + найкращий звук (Instagram часто віддає їх окремо), інакше готовий файл;
     // -S віддає перевагу H.264 (його Telegram програє без перекодування)
-    cmd += "yt-dlp --no-playlist --no-warnings -q --socket-timeout 20 --retries 1 --max-filesize 100M "
+    cmd += "yt-dlp --no-playlist --no-warnings -q --socket-timeout 20 --retries 1 --max-filesize " + std::string(allowTranscode() ? "100M" : "49M") + " "
            "--merge-output-format mp4 -f \"bv*+ba/b\" -S \"vcodec:h264,res:720,acodec:m4a\" "
            "-o \"" + outFile + "\" ";
     if (impersonate) cmd += "--impersonate chrome ";
@@ -2112,6 +2120,20 @@ static bool makeTelegramVideo(const std::string& in, const std::string& out, std
         return true;
     }
 
+    if (!allowTranscode()) {
+        // дешевий варіант: відео вже H.264 і влазить у ліміт — міняємо лише звук на AAC (майже без CPU)
+        if (vi.vcodec == "h264" && sz > 0 && sz <= TG_VIDEO_LIMIT) {
+            std::string cmd = ffmpegPrefix() + "ffmpeg -y -v error -i \"" + in + "\" -map 0:v:0 -map 0:a:0? -c:v copy "
+                              "-c:a aac -b:a 128k -ac 2 -movflags +faststart \"" + out + "\"";
+            system(cmd.c_str());
+            long long s2 = fileSize(out);
+            if (s2 > 0 && s2 <= TG_VIDEO_LIMIT) { finalFile = out; return true; }
+        }
+        err = (sz > TG_VIDEO_LIMIT) ? "відео завелике (понад 49 МБ), а перекодування вимкнене"
+                                    : "формат відео не підходить, а перекодування вимкнене";
+        return false;
+    }
+
     bool bounded = sz > TG_VIDEO_LIMIT;   // потрібно стиснути за розміром
     int vk = 0;
     for (int attempt = 0; attempt < 3; ++attempt) {
@@ -2150,7 +2172,7 @@ static bool fetchMediaItem(const MediaItem& it, std::vector<std::string>& trash,
     std::string raw = tmpName(it.isVideo ? "mv_" : "mi_") + (it.isVideo ? ".mp4" : ".img");
     trash.push_back(raw);
     const int tmo = it.isVideo ? 240 : 90;
-    const long long maxBytes = it.isVideo ? 100000000LL : 40000000LL;
+    const long long maxBytes = it.isVideo ? (allowTranscode() ? 100000000LL : TG_VIDEO_LIMIT) : 40000000LL;
     bool got = downloadFileCurl(it.url, raw, tmo, maxBytes, referer);
     if (!got && !referer.empty()) got = downloadFileCurl(it.url, raw, tmo, maxBytes, "");   // раптом Referer лише заважає
     if (!got) {

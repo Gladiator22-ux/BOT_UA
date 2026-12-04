@@ -53,6 +53,10 @@ static const int         GREET_HOUR = 7;   // ранкове привітанн�
 static const int         GREET_MIN  = 30;  // ранкове привітання: хвилина (07:30)
 // Адміністратори: ніки в Telegram БЕЗ @ і ЗАВЖДИ малими літерами.
 static const char* const ADMIN_USERNAMES[] = { "ostapuuu", "notyourjo4" };
+// Список дозволених користувачів: ніки в Telegram БЕЗ @ і ЗАВЖДИ малими літерами.
+// Якщо список НЕ порожній — бот реагує (відповідає на команди) ЛИШЕ на цих людей (+ адмінів/власника завжди).
+// Якщо список порожній ({}) — обмеження вимкнене, бот відповідає всім, як і раніше.
+static const char* const ALLOWED_USERNAMES[] = { "@Anonym7636", "@Bradochekkk", "@Nestor_Katsedan", "@notyourjo4" };
 static const int         DELETE_LINK_AFTER_SEC = 10;  // через скільки секунд видаляти повідомлення з посиланням на відео
 static const int         DELETE_ERROR_AFTER_SEC = 15; // через скільки секунд бот сам видаляє своє повідомлення про помилку завантаження
 // У режимі тиші («тиша 2 год») бот і далі качає відео/фото з TikTok. Instagram теж? (false — лише TikTok)
@@ -234,6 +238,8 @@ static bool isOwnerUsername(const std::string& username) {
     return !username.empty() && toLowerUa(username) == OWNER_USERNAME;
 }
 
+
+
 static bool saveAdmins() {
     if (adminsFilePath().empty()) return false;
     std::ofstream f(adminsFilePath().c_str(), std::ios::trunc);
@@ -270,6 +276,19 @@ static bool isAdminUsername(const std::string& username) {
     if (u.empty()) return false;
     if (u == OWNER_USERNAME) return true;
     return adminSet().count(u) > 0;
+}
+
+// Перевірка проти ALLOWED_USERNAMES (порожній список = обмеження вимкнене, відповідаємо всім)
+static bool isAllowedUsername(const std::string& username) {
+    const size_t cnt = sizeof(ALLOWED_USERNAMES) / sizeof(ALLOWED_USERNAMES[0]);
+    if (cnt == 0) return true;                 // список не заданий — обмежень немає
+    if (isAdminUsername(username)) return true; // адміни й власник завжди мають доступ
+    if (!username.empty()) {
+        std::string lo = toLowerUa(username);
+        for (size_t i = 0; i < cnt; ++i)
+            if (lo == ALLOWED_USERNAMES[i]) return true;
+    }
+    return false;
 }
 
 static std::string stripPunct(const std::string& w) {
@@ -4652,8 +4671,14 @@ int main() {
             {
                 // Ігнорованих користувачів бот не чує взагалі
                 Member igs;
-                if (parseUserAt(chunk, msgPos, igs) && isIgnored(dataDir, igs)) {
+                bool gotIgs = parseUserAt(chunk, msgPos, igs);
+                if (gotIgs && isIgnored(dataDir, igs)) {
                     std::cout << "🙈 Ігнорую повідомлення від " << igs.id << std::endl;
+                    continue;
+                }
+                // Білий список: якщо ALLOWED_USERNAMES не порожній — реагуємо лише на тих, хто там є
+                if (gotIgs && !isAllowedUsername(igs.username)) {
+                    std::cout << "🚫 Юзернейм не в білому списку, ігнорую: " << igs.id << std::endl;
                     continue;
                 }
             }

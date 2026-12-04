@@ -3240,7 +3240,26 @@ static std::string graphDateStr(int off) {
 static std::string graphDayWord(int off) { return off == 0 ? "сьогодні" : "завтра"; }
 static bool& graphSkippedOther() { static bool f = false; return f; }
 
-// Блок для однієї дати: проміжки, разом, статус зараз (лише якщо дата = сьогодні)
+// Склеює проміжки, що перетинаються або торкаються («20:00-22:00» + «22:00-24:00»)
+static GrIntervals graphMerge(GrIntervals v) {
+    std::sort(v.begin(), v.end());
+    GrIntervals o;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (!o.empty() && v[i].first <= o.back().second) { if (v[i].second > o.back().second) o.back().second = v[i].second; }
+        else o.push_back(v[i]);
+    }
+    return o;
+}
+
+// Скільки хвилин усього не буде світла
+static int graphTotalMin(const GrIntervals& iv) {
+    GrIntervals m = graphMerge(iv);
+    int sum = 0;
+    for (size_t i = 0; i < m.size(); ++i) sum += m[i].second - m[i].first;
+    return sum;
+}
+
+// Блок для однієї дати: проміжки та скільки всього не буде світла
 static std::string graphDayBlock(const std::string& date, const GrIntervals& iv) {
     std::string out;
     if (!date.empty()) out += "📅 " + date + "\n";
@@ -3248,6 +3267,7 @@ static std::string graphDayBlock(const std::string& date, const GrIntervals& iv)
     for (size_t i = 0; i < iv.size(); ++i)
         out += "🔴 " + graphHm(iv[i].first) + "-" +
                ((iv[i].first == 0 && iv[i].second == 1440) ? std::string("24:00") : graphHm(iv[i].second)) + "\n";
+    out += "⏱ Разом без світла: " + graphDur(graphTotalMin(iv)) + "\n";
     return out;
 }
 
@@ -3422,6 +3442,398 @@ static void handleGraphCallback(const std::string& token, const std::set<long lo
         if (!tgEditKb(token, chatId, msgId, txt, emptyKb))
             tgEditKb(token, chatId, msgId, std::string("💡 ") + src->title + " — " + parts[3] +
                      "\n😕 Не вдалося показати графік.\nГлянь тут: " + src->pageUrl, emptyKb);
+    }
+}
+
+// ======================= Підписка на групу (лише приватні чати) =======================
+// Команда «група»: обираєш обленерго й групу кнопками — бот запам'ятовує і сам пише в пп:
+//   • коли графік змінився (або з'явився графік на завтра);
+//   • за 10 хв до відключення світла.
+// У повідомленнях з графіком завжди є «Разом без світла». У групових чатах підписка не працює.
+static const int GRAPH_REFRESH_SEC = 300;   // як часто перевіряти сайти обленерго (5 хв)
+static const int GRAPH_WARN_SEC    = 600;   // за скільки секунд попереджати про відключення (10 хв)
+
+struct GraphSub {
+    long long chatId;                          // приватний чат = id користувача
+    std::string src, group;                    // L / P і група (напр. 2.1)
+    long long lastWarn;                        // початок відключення (epoch), про яке вже попередили
+    std::map<std::string, std::string> sigs;   // дата -> «підпис» графіка (для пошуку змін)
+    GrIntervals iv[2];                         // проміжки на сьогодні/завтра (кеш для попереджень)
+    std::string ivDate[2];                     // дати цих проміжків ("" — даних немає)
+    bool ivOk;
+    GraphSub() : chatId(0), lastWarn(0), ivOk(false) {}
+};
+
+static std::vector<GraphSub>& graphSubs() { static std::vector<GraphSub> v; return v; }
+static std::string graphSubsPath() { return dataPath(g_dataDir, "graph_subs.txt"); }
+
+static GraphSub* graphFindSub(long long chatId) {
+    std::vector<GraphSub>& v = graphSubs();
+    for (size_t i = 0; i < v.size(); ++i) if (v[i].chatId == chatId) return &v[i];
+    return nullptr;
+}
+
+// Формат рядка: chatId|src|group|lastWarn|дата=підпис;дата=підпис
+static void graphSaveSubs() {
+    std::string out;
+    const std::vector<GraphSub>& v = graphSubs();
+    for (size_t i = 0; i < v.size(); ++i) {
+        out += std::to_string(v[i].chatId) + "|" + v[i].src + "|" + v[i].group + "|" + std::to_string(v[i].lastWarn) + "|";
+        bool first = true;
+        for (std::map<std::string, std::string>::const_iterator it = v[i].sigs.begin(); it != v[i].sigs.end(); ++it) {
+            if (!first) out += ";";
+            out += it->first + "=" + it->second;
+            first = false;
+        }
+        out += "\n";
+    }
+    writeTextFile(graphSubsPath(), out);
+}
+
+static void graphLoadSubs() {
+    graphSubs().clear();
+    std::ifstream f(graphSubsPath().c_str());
+    std::string line;
+    while (std::getline(f, line)) {
+        line = trim(line);
+        if (line.empty()) continue;
+        std::vector<std::string> p = splitBar(line, 5);
+        if (p.size() < 4) continue;
+        GraphSub s;
+        s.chatId = std::strtoll(p[0].c_str(), nullptr, 10);
+        s.src = p[1];
+        s.group = p[2];
+        s.lastWarn = std::strtoll(p[3].c_str(), nullptr, 10);
+        if (s.chatId <= 0 || !graphFindSource(s.src) || !graphValidGroup(s.group)) continue;
+        if (p.size() >= 5) {
+            std::string sg = p[4];
+            size_t st = 0;
+            while (st <= sg.size()) {
+                size_t e = sg.find(';', st);
+                if (e == std::string::npos) e = sg.size();
+                std::string item = sg.substr(st, e - st);
+                size_t eq = item.find('=');
+                if (eq != std::string::npos && eq > 0) s.sigs[item.substr(0, eq)] = item.substr(eq + 1);
+                st = e + 1;
+            }
+        }
+        graphSubs().push_back(s);
+    }
+    std::cout << "🔔 Підписок на графік: " << graphSubs().size() << std::endl;
+}
+
+// Дані одного дня з уже підготовленого тексту. found = на цю дату в джерелі є дані (навіть якщо відключень нема).
+static GrIntervals graphIvLviv(const std::string& textIn, const std::string& g, int off, bool& found) {
+    found = false;
+    std::string text = textIn;
+    for (size_t q; (q = text.find("\xC2\xA0")) != std::string::npos; ) text.replace(q, 2, " ");
+    const std::string key = "Група " + g;
+    std::vector<std::pair<std::string, GrIntervals> > blocks;
+    std::set<std::string> seen;
+    bool anyDated = false;
+    for (size_t p = text.find(key); p != std::string::npos; p = text.find(key, p + key.size())) {
+        size_t nl = text.find('\n', p);
+        std::string line = trim(text.substr(p + key.size(), (nl == std::string::npos ? text.size() : nl) - (p + key.size())));
+        if (line.empty()) continue;
+        std::string date = graphFindDate(text, p);
+        if (!date.empty()) { anyDated = true; if (!seen.insert(date).second) continue; }
+        else if (!seen.insert("|" + line).second) continue;
+        blocks.push_back(std::make_pair(date, graphParseTimes(line)));
+    }
+    const std::string want = graphDateStr(off);
+    for (size_t i = 0; i < blocks.size(); ++i)
+        if (blocks[i].first == want) { found = true; return blocks[i].second; }
+    if (!anyDated && off == 0 && !blocks.empty()) { found = true; return blocks[0].second; }
+    return GrIntervals();
+}
+
+static GrIntervals graphIvIf(const std::string& json, int off, bool& found) {
+    found = false;
+    GrIntervals iv;
+    const std::string want = graphDateStr(off);
+    const std::string kDate = "\"eventDate\":\"";
+    const std::string kHours = "\"shutdownHours\":\"";
+    size_t p = json.find(kDate);
+    while (p != std::string::npos) {
+        size_t next = json.find(kDate, p + kDate.size());
+        std::string seg = json.substr(p, (next == std::string::npos ? json.size() : next) - p);
+        if (readJsonString(seg, kDate.size() - 1) == want) {
+            found = true;
+            for (size_t h = seg.find(kHours); h != std::string::npos; h = seg.find(kHours, h + kHours.size())) {
+                GrIntervals one = graphParseTimes(readJsonString(seg, h + kHours.size() - 1));
+                iv.insert(iv.end(), one.begin(), one.end());
+            }
+        }
+        p = next;
+    }
+    return iv;
+}
+
+// Завантаження + підготовка тексту; кеш на один раунд, щоб однакові запити не повторювати
+static std::string graphPrepare(const GraphSource& src, const std::string& g, std::map<std::string, std::string>& cache) {
+    std::string url = src.groupUrl;
+    size_t p = url.find("{g}");
+    if (p != std::string::npos) url.replace(p, 3, g);
+    std::map<std::string, std::string>::iterator it = cache.find(url);
+    if (it != cache.end()) return it->second;
+    std::string raw = graphDownload(url);
+    std::string prep;
+    if (raw.size() >= 20) prep = (std::string(src.code) == "P") ? raw : graphStripHtml(raw);
+    cache[url] = prep;
+    return prep;
+}
+
+static bool graphGetDay(const GraphSource& src, const std::string& g, const std::string& prep, int off, GrIntervals& iv) {
+    bool found = false;
+    if (std::string(src.code) == "P") iv = graphIvIf(prep, off, found);
+    else                              iv = graphIvLviv(prep, g, off, found);
+    iv = graphMerge(iv);
+    return found;
+}
+
+static std::string graphSig(const GrIntervals& iv) {
+    if (iv.empty()) return "Z";   // дані є, відключень немає
+    std::string s;
+    for (size_t i = 0; i < iv.size(); ++i) {
+        if (i) s += ",";
+        s += std::to_string(iv[i].first) + "-" + std::to_string(iv[i].second);
+    }
+    return s;
+}
+
+static std::string graphDayWordByDate(const std::string& date) {
+    if (date == graphDateStr(0)) return "сьогодні";
+    if (date == graphDateStr(1)) return "завтра";
+    return date;
+}
+
+static std::string graphSubTitle(const GraphSub& s) {
+    const GraphSource* src = graphFindSource(s.src);
+    return std::string(src ? src->title : "?") + " — " + (s.src == "P" ? "черга " : "група ") + s.group;
+}
+
+// Абсолютний час (epoch) для «дата дд.мм.рррр + хвилини від півночі»
+static time_t graphAbs(const std::string& date, int minutes) {
+    int d = 0, m = 0, y = 0;
+    if (sscanf(date.c_str(), "%d.%d.%d", &d, &m, &y) != 3) return 0;
+    tm t;
+    memset(&t, 0, sizeof(t));
+    t.tm_mday = d; t.tm_mon = m - 1; t.tm_year = y - 1900; t.tm_hour = 0; t.tm_min = minutes; t.tm_isdst = -1;
+    return mktime(&t);
+}
+
+// Оновлює дані підписок. notify=true — писати про зміни. onlyChat != 0 — лише одна підписка (після вибору групи).
+static void graphRefreshSubs(const std::string& token, bool notify, long long onlyChat) {
+    std::vector<GraphSub>& subs = graphSubs();
+    std::map<std::string, std::string> cache;
+    bool dirty = false;
+    for (size_t i = 0; i < subs.size(); ++i) {
+        GraphSub& s = subs[i];
+        if (onlyChat != 0 && s.chatId != onlyChat) continue;
+        const GraphSource* src = graphFindSource(s.src);
+        if (!src) continue;
+        const std::string prep = graphPrepare(*src, s.group, cache);
+        if (prep.empty()) continue;   // сайт не відповів — нічого не чіпаємо (щоб не було фальшивих «змін»)
+
+        std::string dates[2];
+        GrIntervals ivs[2];
+        bool found[2];
+        for (int off = 0; off < 2; ++off) {
+            dates[off] = graphDateStr(off);
+            found[off] = graphGetDay(*src, s.group, prep, off, ivs[off]);
+            s.iv[off] = found[off] ? ivs[off] : GrIntervals();
+            s.ivDate[off] = found[off] ? dates[off] : std::string();
+        }
+        s.ivOk = true;
+
+        const std::map<std::string, std::string> oldSigs = s.sigs;
+        const bool fresh = oldSigs.empty();   // нова підписка — лише запам'ятовуємо, без повідомлень
+        for (int off = 0; off < 2; ++off) {
+            if (!found[off]) continue;        // дані зникли — лишаємо старий підпис, не тривожимо
+            const std::string sig = graphSig(ivs[off]);
+            std::map<std::string, std::string>::const_iterator o = oldSigs.find(dates[off]);
+            const bool changed  = (o != oldSigs.end() && o->second != sig);
+            const bool appeared = (o == oldSigs.end() && !fresh);
+            if (notify && (changed || appeared)) {
+                std::string txt = changed ? "🔄 Графік змінився!\n" : std::string("🆕 З'явився графік на ") + graphDayWordByDate(dates[off]) + "!\n";
+                txt += "💡 " + graphSubTitle(s) + " (" + graphDayWordByDate(dates[off]) + ")\n\n" +
+                       graphDayBlock(dates[off], ivs[off]) + "\n🔗 " + src->pageUrl;
+                sendMessage(token, s.chatId, txt);
+            }
+            s.sigs[dates[off]] = sig;
+        }
+        for (std::map<std::string, std::string>::iterator it = s.sigs.begin(); it != s.sigs.end(); ) {   // старі дати прибираємо
+            if (it->first != dates[0] && it->first != dates[1]) s.sigs.erase(it++);
+            else ++it;
+        }
+        if (oldSigs != s.sigs) dirty = true;
+    }
+    if (dirty) graphSaveSubs();
+}
+
+// Попередження «за 10 хв вимкнуть світло» — працює по кешу, викликається щоцикл
+static void graphCheckWarnings(const std::string& token) {
+    std::vector<GraphSub>& subs = graphSubs();
+    const time_t now = time(nullptr);
+    bool dirty = false;
+    for (size_t i = 0; i < subs.size(); ++i) {
+        GraphSub& s = subs[i];
+        if (!s.ivOk) continue;
+        std::vector<std::pair<time_t, time_t> > abs;
+        for (int d = 0; d < 2; ++d) {
+            if (s.ivDate[d].empty()) continue;
+            for (size_t k = 0; k < s.iv[d].size(); ++k)
+                abs.push_back(std::make_pair(graphAbs(s.ivDate[d], s.iv[d][k].first), graphAbs(s.ivDate[d], s.iv[d][k].second)));
+        }
+        std::sort(abs.begin(), abs.end());
+        std::vector<std::pair<time_t, time_t> > merged;   // 22:00-00:00 і 00:00-04:00 — це одне відключення
+        for (size_t k = 0; k < abs.size(); ++k) {
+            if (!merged.empty() && abs[k].first <= merged.back().second) { if (abs[k].second > merged.back().second) merged.back().second = abs[k].second; }
+            else merged.push_back(abs[k]);
+        }
+        for (size_t k = 0; k < merged.size(); ++k) {
+            const time_t st = merged[k].first;
+            const long long left = (long long)(st - now);
+            if (st == 0 || left <= 0 || left > GRAPH_WARN_SEC || (long long)st <= s.lastWarn) continue;
+            const int mins = (int)((left + 59) / 60);
+            const int dur = (int)((merged[k].second - st) / 60);
+            tm a = *localtime(&st), b = *localtime(&merged[k].second);
+            char ba[16], bb[16];
+            strftime(ba, sizeof(ba), "%H:%M", &a);
+            strftime(bb, sizeof(bb), "%H:%M", &b);
+            sendMessage(token, s.chatId, "⚠️ Через " + std::to_string(mins) + " хв вимкнуть світло!\n🔴 " + ba + "-" + bb +
+                                         " (без світла " + graphDur(dur) + ")\n💡 " + graphSubTitle(s));
+            s.lastWarn = (long long)st;
+            dirty = true;
+            break;
+        }
+    }
+    if (dirty) graphSaveSubs();
+}
+
+static std::vector<BtnRow> graphSubSourceRows(bool subscribed) {
+    std::vector<BtnRow> rows;
+    for (size_t i = 0; i < sizeof(GRAPH_SOURCES) / sizeof(GRAPH_SOURCES[0]); ++i)
+        rows.push_back(BtnRow(1, Btn(GRAPH_SOURCES[i].title, std::string("gs|s|") + GRAPH_SOURCES[i].code)));
+    BtnRow nav;
+    if (subscribed) nav.push_back(Btn("🔕 Відписатися", "gs|u"));
+    nav.push_back(Btn("❌ Закрити", "gs|x"));
+    rows.push_back(nav);
+    return rows;
+}
+
+static std::string graphSubMenuText(long long chatId) {
+    GraphSub* s = graphFindSub(chatId);
+    if (s) return "🔔 Зараз ти підписаний: " + graphSubTitle(*s) + ".\nЩоб змінити групу — обери обленерго:";
+    return "🔔 Підписка на графік відключень.\nОбери обленерго, потім свою групу — я запам'ятаю її й сам напишу сюди, "
+           "коли графік зміниться та за 10 хв до відключення світла.";
+}
+
+static void showGroupMenu(const std::string& token, long long chatId, long long editMsgId) {
+    const std::string txt = graphSubMenuText(chatId);
+    const std::string kb = kbJson(graphSubSourceRows(graphFindSub(chatId) != nullptr));
+    if (editMsgId != 0) tgEditKb(token, chatId, editMsgId, txt, kb);
+    else tgSendKb(token, chatId, txt, kb);
+}
+
+static bool graphUnsubscribe(long long chatId) {
+    std::vector<GraphSub>& v = graphSubs();
+    for (size_t i = 0; i < v.size(); ++i)
+        if (v[i].chatId == chatId) { v.erase(v.begin() + i); graphSaveSubs(); return true; }
+    return false;
+}
+
+// Текст «готово» після вибору групи: що збережено + графік на сьогодні й завтра
+static std::string graphSubSummary(const GraphSub& s) {
+    std::string t = "✅ Запам'ятав: " + graphSubTitle(s) + ".\n"
+                    "Напишу сюди, коли графік зміниться, і за 10 хв до відключення світла.\n\n";
+    if (!s.ivOk) return t + "😕 Зараз не вдалося дістати графік, але підписку збережено — напишу, щойно він з'явиться.";
+    for (int d = 0; d < 2; ++d) {
+        t += (d == 0 ? "📅 Сьогодні:\n" : "\n📆 Завтра:\n");
+        if (s.ivDate[d].empty()) t += "🟢 Графіка немає (або його ще не опублікували)\n";
+        else t += graphDayBlock(s.ivDate[d], s.iv[d]);
+    }
+    return t + "\nЗмінити групу: напиши «група». Вимкнути: «група стоп».";
+}
+
+// Команда «група» в приватному чаті
+static void handleGroupCommand(const std::string& token, long long chatId, const std::vector<std::string>& low) {
+    if (low.size() >= 2) {
+        const std::string a = low[1];
+        if (a == "стоп" || a == "вимкнути" || a == "вимкни" || a == "відписатися" || a == "відписатись" ||
+            a == "скасувати" || a == "видалити" || a == "off" || a == "stop") {
+            sendMessage(token, chatId, graphUnsubscribe(chatId) ? "🔕 Підписку вимкнено. Щоб увімкнути знову — напиши «група»."
+                                                                 : "ℹ️ Ти й так ні на що не підписаний.");
+            return;
+        }
+    }
+    showGroupMenu(token, chatId, 0);
+}
+
+static void handleGroupCallback(const std::string& token, const std::string& chunk, size_t cbPos) {
+    const std::string idPat = "\"callback_query\":{\"id\":\"";
+    std::string cbId = readJsonString(chunk, cbPos + idPat.size() - 1);
+
+    const std::string chatPat = "\"chat\":{\"id\":";
+    size_t cp = chunk.find(chatPat, cbPos);
+    size_t mp = findKey(chunk, "message_id", cbPos);
+    size_t dp = chunk.rfind("\"data\":\"");
+    if (cp == std::string::npos || mp == std::string::npos || dp == std::string::npos || dp < cbPos) {
+        tgAnswerCb(token, cbId, "");
+        return;
+    }
+    long long chatId = std::strtoll(chunk.c_str() + cp + chatPat.size(), nullptr, 10);
+    long long msgId = std::strtoll(chunk.c_str() + mp, nullptr, 10);
+    std::string data = readJsonString(chunk, dp + 7);
+    if (chatId <= 0) { tgAnswerCb(token, cbId, "Це працює лише в приватних повідомленнях з ботом"); return; }
+    tgAnswerCb(token, cbId, "");
+
+    std::vector<std::string> parts = splitBar(data, 4);   // gs | cmd | обленерго | група
+    if (parts.size() < 2) return;
+    const std::string emptyKb = kbJson(std::vector<BtnRow>());
+    const std::string cmd = parts[1];
+
+    if (cmd == "x") { tgEditKb(token, chatId, msgId, "❌ Закрито.", emptyKb); return; }
+    if (cmd == "b") { showGroupMenu(token, chatId, msgId); return; }
+    if (cmd == "u") {
+        tgEditKb(token, chatId, msgId, graphUnsubscribe(chatId) ? "🔕 Підписку вимкнено. Щоб увімкнути знову — напиши «група»."
+                                                                 : "ℹ️ Ти й так ні на що не підписаний.", emptyKb);
+        return;
+    }
+    if (parts.size() < 3) return;
+    const GraphSource* src = graphFindSource(parts[2]);
+    if (!src) return;
+
+    if (cmd == "s") {   // обленерго -> кнопки груп
+        std::vector<BtnRow> rows;
+        BtnRow row;
+        for (size_t i = 0; i < sizeof(GRAPH_GROUPS) / sizeof(GRAPH_GROUPS[0]); ++i) {
+            row.push_back(Btn(GRAPH_GROUPS[i], std::string("gs|g|") + src->code + "|" + GRAPH_GROUPS[i]));
+            if (row.size() == 3) { rows.push_back(row); row.clear(); }
+        }
+        if (!row.empty()) rows.push_back(row);
+        BtnRow nav;
+        nav.push_back(Btn("◀ Назад", "gs|b"));
+        nav.push_back(Btn("❌ Закрити", "gs|x"));
+        rows.push_back(nav);
+        tgEditKb(token, chatId, msgId, std::string("🔔 ") + src->title + " — обери свою групу:", kbJson(rows));
+        return;
+    }
+
+    if (cmd == "g" && parts.size() >= 4 && graphValidGroup(parts[3])) {   // група обрана -> зберігаємо
+        graphUnsubscribe(chatId);   // одна підписка на чат — стара замінюється
+        GraphSub ns;
+        ns.chatId = chatId;
+        ns.src = src->code;
+        ns.group = parts[3];
+        graphSubs().push_back(ns);
+        graphSaveSubs();
+        tgEditKb(token, chatId, msgId, "⏳ Запам'ятовую й шукаю графік...", emptyKb);
+        graphRefreshSubs(token, false, chatId);
+        GraphSub* cur = graphFindSub(chatId);
+        std::string txt = cur ? graphSubSummary(*cur) : std::string("✅ Запам'ятав.");
+        if (txt.size() > 3800) txt = graphCut(txt, 3800);
+        tgEditKb(token, chatId, msgId, txt, emptyKb);
     }
 }
 
@@ -3848,6 +4260,7 @@ int main() {
     adminsFilePath() = dataPath(dataDir, "admins.txt");
     loadAdmins();
     std::cout << "👑 Адмінів: " << adminSet().size() << " (файл " << adminsFilePath() << ")" << std::endl;
+    graphLoadSubs();
 
     // --- Створюємо файли даних при старті, якщо їх ще немає; наявні НЕ чіпаємо (дані беруться звідти) ---
     {
@@ -3981,6 +4394,18 @@ int main() {
             }
         }
 
+        // --- Підписки на графік (команда «група»): оновлення раз на 5 хв + попередження за 10 хв до відключення ---
+        {
+            static time_t lastGraphRefresh = 0;
+            if (!graphSubs().empty()) {
+                if (time(nullptr) - lastGraphRefresh >= GRAPH_REFRESH_SEC) {
+                    lastGraphRefresh = time(nullptr);
+                    graphRefreshSubs(token, true, 0);
+                }
+                graphCheckWarnings(token);
+            }
+        }
+
         // --- Long polling: curl чекає до 20 с (або 2 с, поки є повідомлення на видалення) ---
         int pollTimeout = pendingDeletes().empty() ? 20 : 2;
         std::string content = execCurl("https://api.telegram.org/bot" + token +
@@ -4025,6 +4450,8 @@ int main() {
                         handleTranslateCallback(token, allowedChats, chunk, cbPos);
                     else if (chunk.find("\"data\":\"gr|") != std::string::npos)
                         handleGraphCallback(token, allowedChats, chunk, cbPos);
+                    else if (chunk.find("\"data\":\"gs|") != std::string::npos)
+                        handleGroupCallback(token, chunk, cbPos);
                     else if (parseUserAt(chunk, cbPos, cbu) && isIgnored(dataDir, cbu)) { /* ігноруємо */ }
                     else
                         handleDeadlineCallback(token, dataDir, allowedChats, chunk, cbPos);
@@ -4135,6 +4562,18 @@ int main() {
                                                        " (перевір, що бот є в цьому чаті).");
                         continue;
                     }
+                }
+            }
+
+            // --- «група» — підписка на графік відключень. Працює лише в приватному чаті (для будь-кого),
+            //     у груповому чаті ігнорується. ---
+            if (chatId > 0 && !msgText.empty()) {
+                ParsedMsg gp = parseMsg(msgText);
+                if (!gp.low.empty() && (gp.low[0] == "група" || gp.low[0] == "групу")) {
+                    Member gm;
+                    if (!(parseUserAt(chunk, msgPos, gm) && isIgnored(dataDir, gm)))
+                        handleGroupCommand(token, chatId, gp.low);
+                    continue;
                 }
             }
 
@@ -4677,8 +5116,9 @@ int main() {
                     "🎬 12. Посилання на TikTok/Instagram — бот надішле відео або фото;\n"
                     "📊 13. Статистика — хто найактивніший, скільки стікерів, гіфок, повідомлень і відео від бота (Статистика @нік або Моя статистика — по одній людині);\n"
                     "💡 14. Графік — графік відключень (ЛьвівОбленерго / ПрикарпаттяОбленерго, обираєш кнопками);\n"
-                    "🌐 15. Переклад — зроби reply на повідомлення і напиши «Переклад»: обери мову кнопкою (Ukrainian, English, Polish, French або «Інша мова» — напишеш будь-яку);\n"
-                    "ℹ️ 16. Старт — показати цей список команд.");
+                    "🔔 15. Група — (лише в пп з ботом) обери обленерго й групу: бот запам'ятає і сам напише, коли графік зміниться та за 10 хв до відключення; «група стоп» — вимкнути;\n"
+                    "🌐 16. Переклад — зроби reply на повідомлення і напиши «Переклад»: обери мову кнопкою (Ukrainian, English, Polish, French або «Інша мова» — напишеш будь-яку);\n"
+                    "ℹ️ 17. Старт — показати цей список команд.");
             }
             else if (w0 == "переклад" || w0 == "переклади" || w0 == "перекласти" || w0 == "translate") {
                 // reply на повідомлення + «Переклад»; або «переклад <текст>»

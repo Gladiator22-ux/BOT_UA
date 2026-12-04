@@ -52,7 +52,7 @@ static const int         DAILY_HOUR = 7;   // година щоденної ро
 static const int         GREET_HOUR = 7;   // ранкове привітання: година (за Києвом)
 static const int         GREET_MIN  = 30;  // ранкове привітання: хвилина (07:30)
 // Адміністратори: ніки в Telegram БЕЗ @ і ЗАВЖДИ малими літерами.
-static const char* const ADMIN_USERNAMES[] = { "ostapuuu", "notyourjo4" };
+static const char* const ADMIN_USERNAMES[] = { "ostapuuu", "notyourjo4", "@Anonym7636", "@Bradochekkk", "@Nestor_Katsedan" };
 // Список дозволених користувачів: ніки в Telegram БЕЗ @ і ЗАВЖДИ малими літерами.
 // Якщо список НЕ порожній — бот реагує (відповідає на команди) ЛИШЕ на цих людей (+ адмінів/власника завжди).
 // Якщо список порожній ({}) — обмеження вимкнене, бот відповідає всім, як і раніше.

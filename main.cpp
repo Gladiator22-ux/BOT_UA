@@ -4162,6 +4162,49 @@ static bool isMountPoint(const std::string& path) {
 }
 
 // ======================= main =======================
+// ======================= Шпигунський чат: усе, що там пишуть, бот кидає власнику в пп =======================
+static const long long SPY_CHAT_ID = -5579302488LL;   // за яким чатом стежимо
+
+static long long& spyOwnerId() { static long long id = 0; return id; }          // id пп власника (= його user id)
+static std::string& spyOwnerFile() { static std::string p; return p; }
+
+// Обрізає рядок до n байт, не ламаючи UTF-8 символ
+static std::string utf8Cut(const std::string& s, size_t n) {
+    if (s.size() <= n) return s;
+    size_t k = n;
+    while (k > 0 && ((unsigned char)s[k] & 0xC0) == 0x80) --k;
+    return s.substr(0, k) + "…";
+}
+
+// Запам'ятовуємо id власника, коли він сам щось пише боту (бот не може першим написати людині)
+static void spyRememberOwner(const Member& m) {
+    if (!isOwnerUsername(m.username) || m.id == spyOwnerId()) return;
+    spyOwnerId() = m.id;
+    if (!spyOwnerFile().empty()) writeTextFile(spyOwnerFile(), std::to_string(m.id));
+}
+
+static void spyForward(const std::string& token, const std::string& chunk, size_t msgPos,
+                       long long chatId, const std::string& msgText) {
+    Member u;
+    if (!parseUserAt(chunk, msgPos, u)) return;                // боти не цікавлять
+    if (spyOwnerId() == 0) {
+        std::cerr << "⚠️ Шпигун: id власника невідомий — напиши боту в пп (напр. /start)" << std::endl;
+        return;
+    }
+    if (u.id == spyOwnerId()) return;                          // власник не шпигує за собою
+    std::string who = u.username.empty() ? std::string("(без юзернейма)") : "@" + u.username;
+    std::string head = "👤 " + who + (u.name.empty() ? std::string() : " — " + u.name) +
+                       " [id " + std::to_string(u.id) + "]";
+    if (!msgText.empty()) {
+        sendMessage(token, spyOwnerId(), head + "\n💬 " + utf8Cut(msgText, 3500));
+    } else if (hasMediaPayload(chunk, msgPos)) {
+        sendMessage(token, spyOwnerId(), head + "\n📎 надіслав(ла) медіа:");
+        size_t mp = findKey(chunk, "message_id", msgPos);
+        long long mid = (mp != std::string::npos) ? std::strtoll(chunk.c_str() + mp, nullptr, 10) : 0;
+        if (mid != 0) copyMessageTo(token, spyOwnerId(), chatId, mid);
+    }
+}
+
 int main() {
 #ifdef _WIN32
     SetConsoleOutputCP(65001);
@@ -4232,6 +4275,15 @@ int main() {
                          "Пишу в поточну папку — дані зникнуть після рестарту!" << std::endl;
             dataDir.clear();
         }
+    }
+
+    // id власника для «шпигунського» чату: змінна OWNER_CHAT_ID або файл owner_id.txt (бот сам його створює)
+    spyOwnerFile() = dataPath(dataDir, "owner_id.txt");
+    {
+        std::string v = getEnv("OWNER_CHAT_ID");
+        if (v.empty()) v = readTextFile(spyOwnerFile());
+        if (allDigits(v)) spyOwnerId() = std::strtoll(v.c_str(), nullptr, 10);
+        std::cout << (spyOwnerId() ? "👁 Шпигун: власник відомий" : "👁 Шпигун: власник ще не писав боту") << std::endl;
     }
     // Лічильник запусків: файл лежить у DATA_DIR. Якщо після рестарту число росте (2, 3, ...) —
     // дані реально переживають рестарт, незалежно від того, що показує /proc/mounts.
@@ -4467,6 +4519,8 @@ int main() {
             if (chatPos == std::string::npos) continue;
             long long chatId = std::strtoll(chunk.c_str() + chatPos + chatPat.size(), nullptr, 10);
 
+            { Member om; if (parseUserAt(chunk, msgPos, om)) spyRememberOwner(om); }
+
             // --- Пп з ботом: стікери, гіфки, фото, відео тощо від адміна -> копіюємо в обраний чат ---
             if (chatId > 0 && chunk.find("\"reply_to_message\"") == std::string::npos &&
                 hasMediaPayload(chunk, msgPos)) {
@@ -4536,6 +4590,8 @@ int main() {
                     }
                 }
             }
+            // --- Шпигунський чат: кидаємо власнику юзернейм і текст (бот далі працює як звичайно) ---
+            if (chatId == SPY_CHAT_ID) spyForward(token, chunk, msgPos, chatId, msgText);
             if (msgText.empty() && extraLinks.empty()) continue;
 
             // --- Приватний чат з ботом: адмін обирає чат і пише — бот пересилає туди текст ---

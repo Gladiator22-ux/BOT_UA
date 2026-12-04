@@ -3425,6 +3425,103 @@ static void handleGraphCallback(const std::string& token, const std::set<long lo
     }
 }
 
+// ======================= Переклад (лише англійська -> українська) =======================
+// Користувач робить reply на повідомлення з англійським текстом і пише «Переклад».
+// Текст береться з reply_to_message (або з того, що написано після команди).
+static std::string repliedText(const std::string& chunk, size_t msgPos) {
+    const std::string pat = "\"reply_to_message\":{";
+    size_t p = chunk.find(pat, msgPos);
+    if (p == std::string::npos) return "";
+    const size_t start = p + pat.size() - 1;
+    int depth = 0;
+    bool inStr = false;
+    size_t end = std::string::npos;
+    for (size_t i = start; i < chunk.size(); ++i) {
+        char c = chunk[i];
+        if (inStr) {
+            if (c == '\\') ++i;
+            else if (c == '"') inStr = false;
+            continue;
+        }
+        if (c == '"') inStr = true;
+        else if (c == '{') ++depth;
+        else if (c == '}' && --depth == 0) { end = i; break; }
+    }
+    if (end == std::string::npos) return "";
+    std::string sec = chunk.substr(start, end - start + 1);
+    sec = stripJsonObject(sec, "reply_to_message");   // відповідь на відповідь — вкладений блок не потрібен
+    sec = stripJsonObject(sec, "quote");
+    size_t t = sec.find("\"text\":\"");
+    if (t != std::string::npos) return readJsonString(sec, t + 7);
+    t = sec.find("\"caption\":\"");
+    if (t != std::string::npos) return readJsonString(sec, t + 10);
+    return "";
+}
+
+// Груба перевірка: латинських літер більше, ніж кириличних
+static bool looksEnglish(const std::string& s) {
+    int lat = 0, cyr = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (std::isalpha(c) && c < 0x80) ++lat;
+        else if (c == 0xD0 || c == 0xD1 || c == 0xD2) ++cyr;
+    }
+    return lat >= 2 && lat > cyr;
+}
+
+// Відповідь translate.googleapis.com: [[["переклад","оригінал",...],["...","..."]],null,"en",...]
+static std::string parseGtx(const std::string& s, std::string& lang) {
+    lang.clear();
+    std::string out;
+    if (s.compare(0, 2, "[[") != 0) return "";
+    size_t p = 2;
+    while (p < s.size() && s[p] == '[') {
+        ++p;
+        if (p < s.size() && s[p] == '"') out += readJsonString(s, p);
+        int depth = 1;
+        bool inStr = false;
+        size_t i = p;
+        for (; i < s.size(); ++i) {
+            char c = s[i];
+            if (inStr) {
+                if (c == '\\') ++i;
+                else if (c == '"') inStr = false;
+                continue;
+            }
+            if (c == '"') inStr = true;
+            else if (c == '[') ++depth;
+            else if (c == ']' && --depth == 0) break;
+        }
+        p = i + 1;
+        if (p < s.size() && s[p] == ',') ++p; else break;
+    }
+    size_t q = s.find(",null,\"", p);
+    if (q != std::string::npos) lang = readJsonString(s, q + 6);
+    return out;
+}
+
+static std::string buildTranslation(const std::string& textIn) {
+    std::string text = graphCut(trim(textIn), 1500);
+    if (!looksEnglish(text))
+        return "🌐 Я перекладаю лише з англійської — у цьому тексті англійської не бачу.";
+    std::string res = tmpName("tr_");
+    std::string cfg = "get\nurl = \"https://translate.googleapis.com/translate_a/single\"\n"
+                      "data-urlencode = \"client=gtx\"\ndata-urlencode = \"sl=auto\"\n"
+                      "data-urlencode = \"tl=uk\"\ndata-urlencode = \"dt=t\"\n"
+                      "data-urlencode = \"q=" + cfgEscape(text) + "\"\n"
+                      "silent\nlocation\nmax-time = 20\n"
+                      "user-agent = \"" + std::string(BROWSER_UA) + "\"\n";
+    runCurlCfg(cfg, res);
+    std::string raw = readTextFile(res);
+    remove(res.c_str());
+    std::string lang;
+    std::string tr = trim(parseGtx(raw, lang));
+    if (tr.empty()) return "⚠️ Не вдалося перекласти (сервіс перекладу не відповів).";
+    if (!lang.empty() && lang != "en")
+        return "🌐 Я перекладаю лише з англійської (схоже, це мова: " + lang + ").";
+    return "🌐 Переклад (EN → UK):\n\n" + tr;
+}
+
 // ======================= Ігнор (бан) користувачів =======================
 // У файлі ignored.txt лежать id та/або ніки (малими літерами), по одному в рядок. Діє в усіх чатах.
 static std::set<std::string> loadIgnored(const std::string& dataDir) {
@@ -4388,7 +4485,19 @@ int main() {
                     "🎬 12. Посилання на TikTok/Instagram — бот надішле відео або фото;\n"
                     "📊 13. Статистика — хто найактивніший, скільки стікерів, гіфок, повідомлень і відео від бота (Статистика @нік або Моя статистика — по одній людині);\n"
                     "💡 14. Графік — графік відключень (ЛьвівОбленерго / ПрикарпаттяОбленерго, обираєш кнопками);\n"
-                    "ℹ️ 15. Старт — показати цей список команд.");
+                    "🌐 15. Переклад — зроби reply на повідомлення з англійським текстом і напиши «Переклад»: бот переведе його українською (лише з англійської);\n"
+                    "ℹ️ 16. Старт — показати цей список команд.");
+            }
+            else if (w0 == "переклад" || w0 == "переклади" || w0 == "перекласти" || w0 == "translate") {
+                // reply на повідомлення + «Переклад»; або «переклад <англійський текст>»
+                std::string src = repliedText(chunk, msgPos);
+                if (trim(src).empty()) {
+                    for (size_t i = 1; i < pm.orig.size(); ++i) { if (!src.empty()) src += ' '; src += pm.orig[i]; }
+                }
+                if (trim(src).empty())
+                    sendMessage(token, chatId, "🌐 Зроби reply на повідомлення з англійським текстом і напиши «Переклад» — я переведу його українською.");
+                else
+                    sendMessage(token, chatId, buildTranslation(src));
             }
             else if (w0 == "графік" || w0 == "графіки" || w0 == "відключення" || w0 == "вимкнення" || w0 == "світло") {
                 sendGraphMenu(token, chatId);

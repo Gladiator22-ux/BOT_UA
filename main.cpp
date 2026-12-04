@@ -3458,17 +3458,6 @@ static std::string repliedText(const std::string& chunk, size_t msgPos) {
     return "";
 }
 
-// Груба перевірка: латинських літер більше, ніж кириличних
-static bool looksEnglish(const std::string& s) {
-    int lat = 0, cyr = 0;
-    for (size_t i = 0; i < s.size(); ++i) {
-        unsigned char c = (unsigned char)s[i];
-        if (std::isalpha(c) && c < 0x80) ++lat;
-        else if (c == 0xD0 || c == 0xD1 || c == 0xD2) ++cyr;
-    }
-    return lat >= 2 && lat > cyr;
-}
-
 // Відповідь translate.googleapis.com: [[["переклад","оригінал",...],["...","..."]],null,"en",...]
 static std::string parseGtx(const std::string& s, std::string& lang) {
     lang.clear();
@@ -3500,14 +3489,64 @@ static std::string parseGtx(const std::string& s, std::string& lang) {
     return out;
 }
 
-static std::string buildTranslation(const std::string& textIn) {
+// ---- Мови: код Google, назва, початки слів, за якими впізнаємо мову, яку напише користувач ----
+struct LangInfo { const char* code; const char* name; const char* stems; };   // stems — через пробіл, малими літерами
+static const LangInfo LANGS[] = {
+    { "uk", "Українська", "укр ukr" },           { "en", "Англійська", "англ eng" },
+    { "pl", "Польська", "поль pol" },            { "fr", "Французька", "франц fre fra" },
+    { "de", "Німецька", "німе ger deu" },        { "es", "Іспанська", "іспан spa" },
+    { "it", "Італійська", "італ ita" },          { "pt", "Португальська", "португ por" },
+    { "cs", "Чеська", "чес чех cze cze" },       { "sk", "Словацька", "слова slovak" },
+    { "ro", "Румунська", "румун rom" },          { "bg", "Болгарська", "болгар bul" },
+    { "sr", "Сербська", "серб serb" },           { "hr", "Хорватська", "хорват croat" },
+    { "ru", "Російська", "рос rus" },            { "be", "Білоруська", "біло belar" },
+    { "tr", "Турецька", "турец turk" },          { "ja", "Японська", "япон jap" },
+    { "zh-CN", "Китайська", "кита chin" },       { "ko", "Корейська", "корей kor" },
+    { "ar", "Арабська", "араб arab" },           { "he", "Іврит", "іврит євре hebr" },
+    { "hi", "Гінді", "гінд hindi" },             { "nl", "Нідерландська", "нідерл голланд dut" },
+    { "sv", "Шведська", "швед swe" },            { "no", "Норвезька", "норв nor" },
+    { "da", "Данська", "дан dan" },              { "fi", "Фінська", "фін fin" },
+    { "el", "Грецька", "грец gree" },            { "hu", "Угорська", "угор hun" },
+    { "lt", "Литовська", "литов lith" },         { "lv", "Латвійська", "латв latv" },
+    { "et", "Естонська", "естон est" },          { "la", "Латинська", "латин latin" },
+    { "ka", "Грузинська", "грузин georg" },      { "hy", "Вірменська", "вірмен armen" },
+    { "az", "Азербайджанська", "азерб azer" },   { "kk", "Казахська", "казах kaz" },
+    { "vi", "В'єтнамська", "в'єт в’єт viet" },   { "th", "Тайська", "тайськ thai" },
+    { "id", "Індонезійська", "індон indon" }
+};
+
+static std::string langNameByCode(const std::string& code) {
+    for (size_t i = 0; i < sizeof(LANGS) / sizeof(LANGS[0]); ++i)
+        if (code == LANGS[i].code) return LANGS[i].name;
+    return "";
+}
+
+// «німецька», «German», «de» -> код мови
+static bool findLang(const std::string& typedIn, std::string& code) {
+    std::string t = toLowerUa(trim(typedIn));
+    while (!t.empty() && (unsigned char)t[t.size() - 1] < 0x80 && std::ispunct((unsigned char)t[t.size() - 1])) t.erase(t.size() - 1);
+    if (t.size() < 2 || t.size() > 40) return false;
+    for (size_t i = 0; i < sizeof(LANGS) / sizeof(LANGS[0]); ++i)
+        if (t == toLowerUa(LANGS[i].code)) { code = LANGS[i].code; return true; }
+    for (size_t i = 0; i < sizeof(LANGS) / sizeof(LANGS[0]); ++i) {
+        std::string stems = LANGS[i].stems, cur;
+        for (size_t k = 0; k <= stems.size(); ++k) {
+            if (k == stems.size() || stems[k] == ' ') {
+                if (!cur.empty() && startsWith(t, cur)) { code = LANGS[i].code; return true; }
+                cur.clear();
+            } else cur += stems[k];
+        }
+    }
+    return false;
+}
+
+// Переклад на будь-яку мову (мову оригіналу Google визначає сам)
+static std::string translateTo(const std::string& textIn, const std::string& code) {
     std::string text = graphCut(trim(textIn), 1500);
-    if (!looksEnglish(text))
-        return "🌐 Я перекладаю лише з англійської — у цьому тексті англійської не бачу.";
     std::string res = tmpName("tr_");
     std::string cfg = "get\nurl = \"https://translate.googleapis.com/translate_a/single\"\n"
                       "data-urlencode = \"client=gtx\"\ndata-urlencode = \"sl=auto\"\n"
-                      "data-urlencode = \"tl=uk\"\ndata-urlencode = \"dt=t\"\n"
+                      "data-urlencode = \"tl=" + code + "\"\ndata-urlencode = \"dt=t\"\n"
                       "data-urlencode = \"q=" + cfgEscape(text) + "\"\n"
                       "silent\nlocation\nmax-time = 20\n"
                       "user-agent = \"" + std::string(BROWSER_UA) + "\"\n";
@@ -3517,9 +3556,121 @@ static std::string buildTranslation(const std::string& textIn) {
     std::string lang;
     std::string tr = trim(parseGtx(raw, lang));
     if (tr.empty()) return "⚠️ Не вдалося перекласти (сервіс перекладу не відповів).";
-    if (!lang.empty() && lang != "en")
-        return "🌐 Я перекладаю лише з англійської (схоже, це мова: " + lang + ").";
-    return "🌐 Переклад (EN → UK):\n\n" + tr;
+    const std::string name = langNameByCode(code);
+    if (!lang.empty() && (lang == code || lang.substr(0, lang.find('-')) == code.substr(0, code.find('-'))))
+        return "🌐 Цей текст уже написаний цією мовою (" + name + ").";
+    return "🌐 Переклад (" + name + "):\n\n" + tr;
+}
+
+// ---- Вибір мови кнопками ----
+struct TrPick {
+    long long owner;      // хто викликав команду (лише він тисне кнопки)
+    std::string text;     // що перекладаємо
+    time_t created, waitSince;
+    TrPick() : owner(0), created(0), waitSince(0) {}
+};
+static std::map<ChatMsg, TrPick>& trPicks() { static std::map<ChatMsg, TrPick> m; return m; }
+// (чат, користувач) -> (чат, повідомлення з меню): людина натиснула «Інша мова» і має написати назву мови
+static std::map<ChatMsg, ChatMsg>& trWaiting() { static std::map<ChatMsg, ChatMsg> m; return m; }
+
+static std::string trMenuText(const std::string& text) {
+    return "🌐 На яку мову перекласти?\n\n«" + graphCut(text, 150) + "»";
+}
+
+static std::string trMainKb() {
+    std::vector<BtnRow> rows;
+    BtnRow r1, r2;
+    r1.push_back(Btn("🇺🇦 Ukrainian", "tr|l|uk"));
+    r1.push_back(Btn("🇬🇧 English", "tr|l|en"));
+    r2.push_back(Btn("🇵🇱 Polish", "tr|l|pl"));
+    r2.push_back(Btn("🇫🇷 French", "tr|l|fr"));
+    rows.push_back(r1);
+    rows.push_back(r2);
+    rows.push_back(BtnRow(1, Btn("🌐 Інша мова", "tr|o|0")));
+    rows.push_back(BtnRow(1, Btn("✖️ Закрити", "tr|x|0")));
+    return kbJson(rows);
+}
+
+static std::string trBackKb() {
+    std::vector<BtnRow> rows;
+    rows.push_back(BtnRow(1, Btn("⬅️ Назад", "tr|b|0")));
+    return kbJson(rows);
+}
+
+static void startTranslatePicker(const std::string& token, long long chatId, long long userId, const std::string& text) {
+    time_t now = time(nullptr);
+    for (std::map<ChatMsg, TrPick>::iterator it = trPicks().begin(); it != trPicks().end(); ) {
+        if (it->second.created < now - 3600) trPicks().erase(it++); else ++it;
+    }
+    long long id = tgSendKb(token, chatId, trMenuText(text), trMainKb());
+    if (id == 0) { sendMessage(token, chatId, "⚠️ Не вдалося показати кнопки."); return; }
+    TrPick st;
+    st.owner = userId;
+    st.text = text;
+    st.created = now;
+    trPicks()[ChatMsg(chatId, id)] = st;
+}
+
+static void handleTranslateCallback(const std::string& token, const std::set<long long>& allowed,
+                                    const std::string& chunk, size_t cbPos) {
+    const std::string idPat = "\"callback_query\":{\"id\":\"";
+    std::string cbId = readJsonString(chunk, cbPos + idPat.size() - 1);
+
+    Member from;
+    if (!parseUserAt(chunk, cbPos, from)) { tgAnswerCb(token, cbId, ""); return; }
+
+    const std::string chatPat = "\"chat\":{\"id\":";
+    size_t cp = chunk.find(chatPat, cbPos);
+    size_t mp = findKey(chunk, "message_id", cbPos);
+    size_t dp = chunk.rfind("\"data\":\"");
+    if (cp == std::string::npos || mp == std::string::npos || dp == std::string::npos || dp < cbPos) {
+        tgAnswerCb(token, cbId, "");
+        return;
+    }
+    long long chatId = std::strtoll(chunk.c_str() + cp + chatPat.size(), nullptr, 10);
+    long long msgId = std::strtoll(chunk.c_str() + mp, nullptr, 10);
+    std::string data = readJsonString(chunk, dp + 7);
+    if (!allowed.empty() && allowed.find(chatId) == allowed.end() &&
+        !(chatId > 0 && isAdminUsername(from.username))) return;
+
+    const std::string emptyKb = kbJson(std::vector<BtnRow>());
+    std::map<ChatMsg, TrPick>::iterator it = trPicks().find(ChatMsg(chatId, msgId));
+    if (it == trPicks().end()) {
+        tgAnswerCb(token, cbId, "⌛ Меню застаріло");
+        tgEditKb(token, chatId, msgId, "⌛ Це меню застаріло. Напиши «Переклад» ще раз.", emptyKb);
+        return;
+    }
+    TrPick& st = it->second;
+    if (st.owner != 0 && st.owner != from.id) { tgAnswerCb(token, cbId, "Це меню іншої людини"); return; }
+    tgAnswerCb(token, cbId, "");
+
+    std::vector<std::string> parts = splitBar(data, 3);
+    if (parts.size() < 3) return;
+    const std::string cmd = parts[1], arg = parts[2];
+    const ChatMsg waitKey(chatId, st.owner);
+
+    if (cmd == "x") {
+        trWaiting().erase(waitKey);
+        trPicks().erase(it);
+        tgEditKb(token, chatId, msgId, "❌ Закрито.", emptyKb);
+    } else if (cmd == "b") {              // назад до списку мов
+        trWaiting().erase(waitKey);
+        tgEditKb(token, chatId, msgId, trMenuText(st.text), trMainKb());
+    } else if (cmd == "o") {              // «Інша мова»: чекаємо, що людина напише назву
+        trWaiting()[waitKey] = ChatMsg(chatId, msgId);
+        st.waitSince = time(nullptr);
+        tgEditKb(token, chatId, msgId,
+                 "✍️ Напиши в чат назву мови, на яку перекласти (наприклад: німецька, Spanish, ja).\n"
+                 "Писати має той, хто викликав команду.", trBackKb());
+    } else if (cmd == "l" && !langNameByCode(arg).empty()) {
+        const std::string text = st.text;
+        trWaiting().erase(waitKey);
+        trPicks().erase(it);
+        tgEditKb(token, chatId, msgId, "⏳ Перекладаю...", emptyKb);
+        std::string out = translateTo(text, arg);
+        if (out.size() > 3800) out = graphCut(out, 3800);
+        tgEditKb(token, chatId, msgId, out, emptyKb);
+    }
 }
 
 // ======================= Ігнор (бан) користувачів =======================
@@ -3870,6 +4021,8 @@ int main() {
                     Member cbu;
                     if (chunk.find("\"data\":\"rl|") != std::string::npos)
                         handleRelayCallback(token, chunk, cbPos);
+                    else if (chunk.find("\"data\":\"tr|") != std::string::npos)
+                        handleTranslateCallback(token, allowedChats, chunk, cbPos);
                     else if (chunk.find("\"data\":\"gr|") != std::string::npos)
                         handleGraphCallback(token, allowedChats, chunk, cbPos);
                     else if (parseUserAt(chunk, cbPos, cbu) && isIgnored(dataDir, cbu)) { /* ігноруємо */ }
@@ -4114,6 +4267,38 @@ int main() {
                             addDeadlineOrPick(token, dataDir, chatId, sender.id, body);
                             continue;
                         }
+                    }
+                }
+            }
+
+            // --- Чекаємо назву мови після кнопки «Інша мова» ---
+            if (hasSender) {
+                std::map<ChatMsg, ChatMsg>::iterator tw = trWaiting().find(ChatMsg(chatId, sender.id));
+                if (tw != trWaiting().end()) {
+                    std::map<ChatMsg, TrPick>::iterator tp = trPicks().find(tw->second);
+                    if (tp == trPicks().end() || time(nullptr) - tp->second.waitSince > 600) {
+                        trWaiting().erase(tw);
+                    } else if (msgText[0] != '/') {
+                        const ChatMsg menuKey = tw->second;
+                        const std::string typed = toLowerUa(trim(msgText));
+                        const std::string emptyKb2 = kbJson(std::vector<BtnRow>());
+                        std::string code;
+                        if (typed == "скасувати" || typed == "відміна" || typed == "cancel" || typed == "назад") {
+                            trWaiting().erase(tw);
+                            tgEditKb(token, menuKey.first, menuKey.second, trMenuText(tp->second.text), trMainKb());
+                        } else if (findLang(typed, code)) {
+                            const std::string srcText = tp->second.text;
+                            trWaiting().erase(tw);
+                            trPicks().erase(tp);
+                            tgEditKb(token, menuKey.first, menuKey.second, "⏳ Перекладаю...", emptyKb2);
+                            std::string out = translateTo(srcText, code);
+                            if (out.size() > 3800) out = graphCut(out, 3800);
+                            tgEditKb(token, menuKey.first, menuKey.second, out, emptyKb2);
+                        } else {
+                            sendMessage(token, chatId, "🤷 Не знаю такої мови. Спробуй інакше (наприклад: німецька, Spanish, ja) "
+                                                       "або натисни «Назад» у меню.");
+                        }
+                        continue;
                     }
                 }
             }
@@ -4492,19 +4677,21 @@ int main() {
                     "🎬 12. Посилання на TikTok/Instagram — бот надішле відео або фото;\n"
                     "📊 13. Статистика — хто найактивніший, скільки стікерів, гіфок, повідомлень і відео від бота (Статистика @нік або Моя статистика — по одній людині);\n"
                     "💡 14. Графік — графік відключень (ЛьвівОбленерго / ПрикарпаттяОбленерго, обираєш кнопками);\n"
-                    "🌐 15. Переклад — зроби reply на повідомлення з англійським текстом і напиши «Переклад»: бот переведе його українською (лише з англійської);\n"
+                    "🌐 15. Переклад — зроби reply на повідомлення і напиши «Переклад»: обери мову кнопкою (Ukrainian, English, Polish, French або «Інша мова» — напишеш будь-яку);\n"
                     "ℹ️ 16. Старт — показати цей список команд.");
             }
             else if (w0 == "переклад" || w0 == "переклади" || w0 == "перекласти" || w0 == "translate") {
-                // reply на повідомлення + «Переклад»; або «переклад <англійський текст>»
+                // reply на повідомлення + «Переклад»; або «переклад <текст>»
                 std::string src = repliedText(chunk, msgPos);
                 if (trim(src).empty()) {
                     for (size_t i = 1; i < pm.orig.size(); ++i) { if (!src.empty()) src += ' '; src += pm.orig[i]; }
                 }
                 if (trim(src).empty())
-                    sendMessage(token, chatId, "🌐 Зроби reply на повідомлення з англійським текстом і напиши «Переклад» — я переведу його українською.");
+                    sendMessage(token, chatId, "🌐 Зроби reply на повідомлення з текстом і напиши «Переклад» — я запропоную обрати мову.");
+                else if (!hasSender)
+                    sendMessage(token, chatId, "⚠️ Не можу визначити, хто ти.");
                 else
-                    sendMessage(token, chatId, buildTranslation(src));
+                    startTranslatePicker(token, chatId, sender.id, trim(src));
             }
             else if (w0 == "графік" || w0 == "графіки" || w0 == "відключення" || w0 == "вимкнення" || w0 == "світло") {
                 sendGraphMenu(token, chatId);

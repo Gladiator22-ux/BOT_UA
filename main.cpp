@@ -3935,7 +3935,14 @@ int main() {
                     extraLinks += " " + readJsonString(chunk, capPos + 10);
                     anchor = capPos;
                 } else if (textPos != std::string::npos && textPos >= msgPos) {
-                    msgText = readJsonString(chunk, textPos + 7);
+                    // Власний текст повідомлення: спершу прибираємо вкладені reply_to_message / external_reply / quote,
+                    // щоб текст повідомлення, на яке відповіли, не плутався з власним (порядок полів у Telegram може бути різний)
+                    std::string own = chunk.substr(msgPos);
+                    own = stripJsonObject(own, "reply_to_message");
+                    own = stripJsonObject(own, "external_reply");
+                    own = stripJsonObject(own, "quote");
+                    size_t ot = own.find("\"text\":\"");
+                    msgText = (ot != std::string::npos) ? readJsonString(own, ot + 7) : readJsonString(chunk, textPos + 7);
                     anchor = textPos;
                 }
                 if (anchor != std::string::npos) {

@@ -3225,13 +3225,19 @@ static std::string graphDur(int m) {
 }
 
 // Сьогоднішня дата дд.мм.рррр та прапорець «були дати не за сьогодні» (для повідомлення, коли на сьогодні даних немає)
-static std::string graphToday() {
+// off: 0 — сьогодні, 1 — завтра
+static std::string graphDateStr(int off) {
     time_t now = time(nullptr);
     tm lt = *localtime(&now);
+    lt.tm_mday += off;
+    lt.tm_hour = 12; lt.tm_min = 0; lt.tm_sec = 0; lt.tm_isdst = -1;
+    time_t t = mktime(&lt);       // нормалізує перехід через кінець місяця
+    tm r = *localtime(&t);
     char b[16];
-    strftime(b, sizeof(b), "%d.%m.%Y", &lt);
+    strftime(b, sizeof(b), "%d.%m.%Y", &r);
     return b;
 }
+static std::string graphDayWord(int off) { return off == 0 ? "сьогодні" : "завтра"; }
 static bool& graphSkippedOther() { static bool f = false; return f; }
 
 // Блок для однієї дати: проміжки, разом, статус зараз (лише якщо дата = сьогодні)
@@ -3247,7 +3253,7 @@ static std::string graphDayBlock(const std::string& date, const GrIntervals& iv)
 
 // ЛьвівОбленерго: у тексті є рядки «Група 3.1. Електроенергії немає з 09:30 до 13:00.»
 // Відповідь API містить багато днів/дублів: беремо лише блок із сьогоднішньою датою (по одному на дату).
-static std::string graphFormatLviv(const std::string& textIn, const std::string& g) {
+static std::string graphFormatLviv(const std::string& textIn, const std::string& g, int off) {
     std::string text = textIn;
     for (size_t q; (q = text.find("\xC2\xA0")) != std::string::npos; ) text.replace(q, 2, " ");
     const std::string key = "Група " + g;
@@ -3270,19 +3276,20 @@ static std::string graphFormatLviv(const std::string& textIn, const std::string&
             blk = graphDayBlock(date, iv);
         blocks.push_back(std::make_pair(date, blk));
     }
-    const std::string today = graphToday();
+    const std::string today = graphDateStr(off);
     std::string out;
     for (size_t i = 0; i < blocks.size(); ++i)
         if (blocks[i].first == today) { if (!out.empty()) out += "\n"; out += blocks[i].second; }
     if (out.empty()) {
         if (anyDated) graphSkippedOther() = true;            // дати є, але не сьогоднішні
-        else if (!blocks.empty()) out = blocks[0].second;    // дат нема взагалі — показуємо лише перший (найсвіжіший) блок
+        else if (!blocks.empty() && off == 0) out = blocks[0].second;    // дат нема взагалі — для «сьогодні» показуємо перший блок
     }
     return out;
 }
 
 // ПрикарпаттяОбленерго: JSON [{"eventDate":"20.11.2026","queues":{"2.2":[{"shutdownHours":"15:30-19:00",...}]},"createdAt":"..."}]
-static std::string graphFormatIf(const std::string& json) {
+static std::string graphFormatIf(const std::string& json, int off) {
+    const std::string wantDate = graphDateStr(off);
     const std::string kDate = "\"eventDate\":\"";
     std::string out;
     size_t p = json.find(kDate);
@@ -3290,7 +3297,7 @@ static std::string graphFormatIf(const std::string& json) {
         size_t next = json.find(kDate, p + kDate.size());
         std::string seg = json.substr(p, (next == std::string::npos ? json.size() : next) - p);
         std::string date = readJsonString(seg, kDate.size() - 1);
-        if (!date.empty() && date != graphToday()) { graphSkippedOther() = true; p = next; continue; }   // лише сьогодні
+        if (!date.empty() && date != wantDate) { graphSkippedOther() = true; p = next; continue; }   // лише обраний день
         GrIntervals iv;
         const std::string kHours = "\"shutdownHours\":\"";
         for (size_t h = seg.find(kHours); h != std::string::npos; h = seg.find(kHours, h + kHours.size())) {
@@ -3307,18 +3314,20 @@ static std::string graphFormatIf(const std::string& json) {
     return out;
 }
 
-static std::string buildGraphText(const GraphSource& src, const std::string& g) {
+static std::string buildGraphText(const GraphSource& src, const std::string& g, int off) {
     std::string url = src.groupUrl;
     size_t p = url.find("{g}");
     if (p != std::string::npos) url.replace(p, 3, g);
     std::string raw = graphDownload(url);
     graphSkippedOther() = false;
     std::string body;
-    if (std::string(src.code) == "P") body = graphFormatIf(raw);
-    else                              body = graphFormatLviv(graphStripHtml(raw), g);
-    std::string head = std::string("💡 ") + src.title + " — " + (std::string(src.code) == "P" ? "черга " : "група ") + g + "\n\n";
-    if (body.empty() && graphSkippedOther())
-        return head + "📅 " + graphToday() + "\n🟢 На сьогодні графіка відключень немає (або його ще не опублікували).\n\n🔗 " + src.pageUrl;
+    if (std::string(src.code) == "P") body = graphFormatIf(raw, off);
+    else                              body = graphFormatLviv(graphStripHtml(raw), g, off);
+    std::string head = std::string("💡 ") + src.title + " — " + (std::string(src.code) == "P" ? "черга " : "група ") + g +
+                       " (" + graphDayWord(off) + ")\n\n";
+    if (body.empty() && (graphSkippedOther() || off == 1))
+        return head + "📅 " + graphDateStr(off) + "\n🟢 На " + graphDayWord(off) +
+               " графіка відключень немає (або його ще не опублікували).\n\n🔗 " + src.pageUrl;
     if (body.empty())
         return head + "😕 Не вдалося дістати графік автоматично.\n"
                       "Глянь тут: " + src.pageUrl + "\n\n"
@@ -3354,7 +3363,7 @@ static void handleGraphCallback(const std::string& token, const std::set<long lo
     if (!allowed.empty() && allowed.find(chatId) == allowed.end() && chatId < 0) return;
     tgAnswerCb(token, cbId, "");
 
-    std::vector<std::string> parts = splitBar(data, 4);   // gr | cmd | обленерго | група
+    std::vector<std::string> parts = splitBar(data, 5);   // gr | cmd | обленерго | група | день (0/1)
     if (parts.size() < 2) return;
     const std::string emptyKb = kbJson(std::vector<BtnRow>());
     const std::string cmd = parts[1];
@@ -3390,9 +3399,25 @@ static void handleGraphCallback(const std::string& token, const std::set<long lo
         return;
     }
 
-    if (cmd == "g" && parts.size() >= 4 && graphValidGroup(parts[3])) {   // обрали групу -> текст, кнопки зникають
+    if (cmd == "g" && parts.size() >= 4 && graphValidGroup(parts[3])) {   // обрали групу -> кнопки «Сьогодні / Завтра»
+        const std::string base = std::string(src->code) + "|" + parts[3];
+        std::vector<BtnRow> rows;
+        BtnRow days;
+        days.push_back(Btn("📅 Сьогодні", "gr|d|" + base + "|0"));
+        days.push_back(Btn("📆 Завтра", "gr|d|" + base + "|1"));
+        rows.push_back(days);
+        BtnRow nav;
+        nav.push_back(Btn("◀ Назад", std::string("gr|s|") + src->code));
+        nav.push_back(Btn("❌ Закрити", "gr|x"));
+        rows.push_back(nav);
+        tgEditKb(token, chatId, msgId, std::string("💡 ") + src->title + " — " + parts[3] + "\nЗа який день показати графік?", kbJson(rows));
+        return;
+    }
+
+    if (cmd == "d" && parts.size() >= 5 && graphValidGroup(parts[3]) && (parts[4] == "0" || parts[4] == "1")) {   // обрали день -> текст
+        const int off = (parts[4] == "1") ? 1 : 0;
         tgEditKb(token, chatId, msgId, "⏳ Шукаю графік...", emptyKb);
-        std::string txt = buildGraphText(*src, parts[3]);
+        std::string txt = buildGraphText(*src, parts[3], off);
         if (txt.size() > 3800) txt = graphCut(txt, 3800);
         if (!tgEditKb(token, chatId, msgId, txt, emptyKb))
             tgEditKb(token, chatId, msgId, std::string("💡 ") + src->title + " — " + parts[3] +

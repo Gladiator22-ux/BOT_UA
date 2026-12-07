@@ -52,11 +52,11 @@ static const int         DAILY_HOUR = 7;   // година щоденної ро
 static const int         GREET_HOUR = 7;   // ранкове привітання: година (за Києвом)
 static const int         GREET_MIN  = 30;  // ранкове привітання: хвилина (07:30)
 // Адміністратори: ніки в Telegram БЕЗ @ і ЗАВЖДИ малими літерами.
-static const char* const ADMIN_USERNAMES[] = { "ostapuuu", "notyourjo4", "ZefirTOS", };
+static const char* const ADMIN_USERNAMES[] = { "ostapuuu", "notyourjo4", "ZefirTOS", "Lol_kek6466", };
 // Список дозволених користувачів: ніки в Telegram БЕЗ @ і ЗАВЖДИ малими літерами.
 // Якщо список НЕ порожній — бот реагує (відповідає на команди) ЛИШЕ на цих людей (+ адмінів/власника завжди).
 // Якщо список порожній ({}) — обмеження вимкнене, бот відповідає всім, як і раніше.
-static const char* const ALLOWED_USERNAMES[] = { "Anonym7636", "Bradochekkk", "Nestor_Katsedan", "notyourjo4", "ZefirTOS", };
+static const char* const ALLOWED_USERNAMES[] = { "Anonym7636", "Bradochekkk", "Nestor_Katsedan", "notyourjo4", "ZefirTOS", "Lol_kek6466",};
 static const int         DELETE_LINK_AFTER_SEC = 10;  // через скільки секунд видаляти повідомлення з посиланням на відео
 static const int         DELETE_ERROR_AFTER_SEC = 15; // через скільки секунд бот сам видаляє своє повідомлення про помилку завантаження
 // У режимі тиші («тиша 2 год») бот і далі качає відео/фото з TikTok. Instagram теж? (false — лише TikTok)

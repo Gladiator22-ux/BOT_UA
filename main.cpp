@@ -5208,11 +5208,14 @@ int main() {
                     out += "\n🛡 Адміни:\n";
                     for (std::set<std::string>::iterator it = adminSet().begin(); it != adminSet().end(); ++it)
                         if (*it != OWNER_USERNAME) out += "• @" + *it + "\n";
-                    out += "\n🔑 Мають доступ до бота:\n";
-                    { const size_t cnt = sizeof(ALLOWED_USERNAMES) / sizeof(ALLOWED_USERNAMES[0]);
-                      for (size_t i = 0; i < cnt; ++i) out += std::string("• @") + ALLOWED_USERNAMES[i] + " (з коду)\n";
-                      for (std::set<std::string>::iterator it = extraAllowedSet().begin(); it != extraAllowedSet().end(); ++it)
-                          out += "• @" + *it + "\n"; }
+                    out += "\n🔑 Мають доступ до бота (усі разом, без повторів):\n";
+                    { std::set<std::string> acc;
+                      const size_t cnt = sizeof(ALLOWED_USERNAMES) / sizeof(ALLOWED_USERNAMES[0]);
+                      for (size_t i = 0; i < cnt; ++i) acc.insert(toLowerUa(ALLOWED_USERNAMES[i]));
+                      for (std::set<std::string>::iterator it = extraAllowedSet().begin(); it != extraAllowedSet().end(); ++it) acc.insert(*it);
+                      for (std::set<std::string>::iterator it = acc.begin(); it != acc.end(); ++it)
+                          if (!isAdminUsername(*it)) out += "• @" + *it + "\n";
+                      if (acc.empty()) out += "—\n"; }
                     std::map<std::string, std::string> per;   // нік -> перелік змін
                     for (std::set<std::string>::iterator it = cmdAccessSet().begin(); it != cmdAccessSet().end(); ++it) {
                         const bool deny = !it->empty() && (*it)[0] == '!';

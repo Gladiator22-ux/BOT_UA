@@ -315,12 +315,30 @@ static void loadExtraAllowed() {
 // ---- Доступ до окремих команд. Власник (@OstapUuU) може дати людині доступ до команди або забрати його:
 //      «дати доступ ігнор @нік», «забрати доступ чат @нік». Файл cmd_access.txt:
 //      «ключ|нік» — доступ видано, «!ключ|нік» — доступ явно забрано (для команд, що за замовчуванням адмінські). ----
-struct CmdDef { const char* key; bool adminByDefault; const char* title; };
+struct CmdDef { const char* key; int level; const char* title; };   // level: 0 — усі, 1 — адміни, 2 — лише власник
 static const CmdDef CMD_DEFS[] = {
-    { "ігнор",   false, "ігнор / розбан" },            // лише власник (+ кому він дав)
-    { "чат",     false, "пересилання в чат" },         // лише власник (+ кому він дав)
-    { "олівець", true,  "зміна олівця" },              // адміни (+ кому дав власник)
-    { "тиша",    true,  "тиша" }                       // адміни (+ кому дав власник)
+    // --- закриті за замовчуванням: власник дає доступ окремим людям ---
+    { "ігнор",       2, "ігнор / розбан" },
+    { "чат",         2, "пересилання в чат" },
+    { "спроби",      2, "видача/забирання спроб олівця" },
+    { "адмінка",     2, "призначення/зняття адмінів" },
+    { "олівець",     1, "зміна розміру олівця (змінити/додати/відняти)" },
+    { "тиша",        1, "тиша" },
+    // --- відкриті всім за замовчуванням: власник може закрити окремим людям ---
+    { "погода",      0, "погода / прогноз" },
+    { "дистанційка", 0, "дистанційка (зум)" },
+    { "дедлайн",     0, "дедлайни (додати/видалити/список)" },
+    { "збільшити",   0, "збільшити олівець (щоденний прокрут)" },
+    { "рейтинг",     0, "рейтинг олівців" },
+    { "ранок",       0, "добрий ранок" },
+    { "статистика",  0, "статистика" },
+    { "графік",      0, "графік відключень" },
+    { "група",       0, "підписка на групу відключень (пп)" },
+    { "переклад",    0, "переклад" },
+    { "відео",       0, "відео/фото з TikTok та Instagram" },
+    { "допомога",    0, "старт / help / команди" },
+    { "сховище",     0, "сховище" },
+    { "відеотест",   0, "відеотест" }
 };
 static const size_t CMD_DEFS_N = sizeof(CMD_DEFS) / sizeof(CMD_DEFS[0]);
 
@@ -349,11 +367,28 @@ static void loadCmdAccess() {
 
 // Слово користувача -> ключ команди (порожній рядок, якщо це не назва команди)
 static std::string cmdKeyFromWord(const std::string& w) {
-    if (w == "ігнор" || w == "ігнорувати" || w == "бан" || w == "розбан" || w == "ignore" || w == "ban" || w == "unban")
-        return "ігнор";
-    if (w == "чат" || w == "chat" || w == "пересилання" || w == "relay") return "чат";
-    if (w == "олівець" || w == "олівці" || w == "pencil" || w == "pencils") return "олівець";
-    if (w == "тиша" || w == "silence" || w == "mute") return "тиша";
+    static const char* const M[][2] = {
+        {"ігнор","ігнор"}, {"ігнорувати","ігнор"}, {"бан","ігнор"}, {"розбан","ігнор"}, {"ignore","ігнор"}, {"ban","ігнор"}, {"unban","ігнор"},
+        {"чат","чат"}, {"chat","чат"}, {"пересилання","чат"}, {"relay","чат"},
+        {"спроби","спроби"}, {"tries","спроби"},
+        {"адмінка","адмінка"}, {"адмін","адмінка"}, {"адміни","адмінка"}, {"admin","адмінка"}, {"admins","адмінка"},
+        {"олівець","олівець"}, {"pencil","олівець"}, {"змінити","олівець"},
+        {"тиша","тиша"}, {"silence","тиша"}, {"mute","тиша"},
+        {"погода","погода"}, {"прогноз","погода"}, {"weather","погода"}, {"forecast","погода"},
+        {"дистанційка","дистанційка"}, {"дистанционка","дистанційка"}, {"зум","дистанційка"}, {"zoom","дистанційка"}, {"distance","дистанційка"},
+        {"дедлайн","дедлайн"}, {"дедлайни","дедлайн"}, {"deadline","дедлайн"}, {"deadlines","дедлайн"},
+        {"збільшити","збільшити"}, {"крутити","збільшити"}, {"roll","збільшити"},
+        {"рейтинг","рейтинг"}, {"олівці","рейтинг"}, {"pencils","рейтинг"}, {"rating","рейтинг"}, {"топ","рейтинг"},
+        {"ранок","ранок"}, {"привітання","ранок"}, {"morning","ранок"},
+        {"статистика","статистика"}, {"стата","статистика"}, {"stats","статистика"},
+        {"графік","графік"}, {"graph","графік"}, {"світло","графік"},
+        {"група","група"}, {"group","група"},
+        {"переклад","переклад"}, {"translate","переклад"},
+        {"відео","відео"}, {"video","відео"}, {"tiktok","відео"}, {"тікток","відео"}, {"instagram","відео"},
+        {"допомога","допомога"}, {"help","допомога"}, {"старт","допомога"}, {"start","допомога"}, {"команди","допомога"},
+        {"сховище","сховище"}, {"відеотест","відеотест"}
+    };
+    for (size_t i = 0; i < sizeof(M) / sizeof(M[0]); ++i) if (w == M[i][0]) return M[i][1];
     return "";
 }
 
@@ -366,11 +401,13 @@ static const CmdDef* cmdDef(const std::string& key) {
 static bool hasCmdAccess(const std::string& key, const std::string& username) {
     if (isOwnerUsername(username)) return true;
     const std::string u = toLowerUa(username);
-    if (u.empty()) return false;
+    if (u.empty()) { const CmdDef* d0 = cmdDef(key); return d0 && d0->level == 0; }   // без юзернейма — лише відкриті команди
     if (cmdAccessSet().count("!" + key + "|" + u)) return false;      // власник явно забрав
     if (cmdAccessSet().count(key + "|" + u)) return true;             // власник видав
     const CmdDef* d = cmdDef(key);
-    return d && d->adminByDefault && isAdminUsername(username);
+    if (!d) return false;
+    if (d->level == 0) return true;
+    return d->level == 1 && isAdminUsername(username);
 }
 
 // Перевірка проти ALLOWED_USERNAMES (порожній список = обмеження вимкнене, відповідаємо всім)
@@ -4657,8 +4694,12 @@ int main() {
                 ParsedMsg gp = parseMsg(msgText);
                 if (!gp.low.empty() && (gp.low[0] == "група" || gp.low[0] == "групу")) {
                     Member gm;
-                    if (!(parseUserAt(chunk, msgPos, gm) && isIgnored(dataDir, gm)))
-                        handleGroupCommand(token, chatId, gp.low);
+                    if (!(parseUserAt(chunk, msgPos, gm) && isIgnored(dataDir, gm))) {
+                        if (parseUserAt(chunk, msgPos, gm) && !hasCmdAccess("група", gm.username))
+                            sendMessage(token, chatId, std::string("⛔ Власник (") + OWNER_DISPLAY + ") закрив тобі доступ до цієї команди.");
+                        else
+                            handleGroupCommand(token, chatId, gp.low);
+                    }
                     continue;
                 }
             }
@@ -4704,6 +4745,7 @@ int main() {
                         if (vLinks[li].source == "Instagram") vLinks.erase(vLinks.begin() + li);
                 }
                 if (!vLinks.empty()) {
+                    { Member vg; if (parseUserAt(chunk, msgPos, vg) && !hasCmdAccess("відео", vg.username)) continue; }   // власник закрив доступ
                     Member vs;
                     std::string who;
                     if (parseUserAt(chunk, msgPos, vs)) who = vs.name.empty() ? vs.username : vs.name;
@@ -4858,6 +4900,25 @@ int main() {
             const bool triesTake = (w0 == "забрати" || w0 == "відняти" || w0 == "відніми" || w0 == "зняти");
             const bool isTriesCmd = triesKw != 0 && (triesGive || triesTake);
 
+            // --- Власник міг закрити людині доступ до відкритої команди («забрати доступ погода @нік») ---
+            {
+                std::string gateKey;
+                if (isPencilRoll) gateKey = "збільшити";
+                else if (isPencilTop) gateKey = "рейтинг";
+                else if ((isAddVerb || isDelVerb) && secondIsDeadline) gateKey = "дедлайн";
+                else if (w0 == "добрий" && pm.low.size() > 1 && pm.low[1] == "ранок") gateKey = "ранок";
+                else if (w0 == "моя" && pm.low.size() > 1 && startsWith(pm.low[1], "стат")) gateKey = "статистика";
+                else if (w0 == "відключення" || w0 == "вимкнення" || w0 == "графіки") gateKey = "графік";
+                else if (w0 == "переклади" || w0 == "перекласти") gateKey = "переклад";
+                else if (w0 == "допомога") gateKey = "допомога";
+                else if (w0 == "дистанционка") gateKey = "дистанційка";
+                else gateKey = cmdKeyFromWord(w0);
+                const CmdDef* gd = gateKey.empty() ? nullptr : cmdDef(gateKey);
+                if (gd && gd->level == 0 && !hasCmdAccess(gateKey, hasSender ? sender.username : std::string())) {
+                    sendMessage(token, chatId, std::string("⛔ Власник (") + OWNER_DISPLAY + ") закрив тобі доступ до цієї команди.");
+                    continue;
+                }
+            }
             if (isPencilRoll) {
                 if (!hasSender) {
                     sendMessage(token, chatId, "⚠️ Не можу визначити, хто ти.");
@@ -4937,7 +4998,7 @@ int main() {
                 //   дати спроби @нік [N]     — додати N (за замовчуванням 1) додаткових спроб крутнути олівець
                 //   дати спроби собі [N]     — те саме собі
                 //   забрати спроби @нік [N]  — забрати спроби
-                if (!hasSender || !isOwnerUsername(sender.username)) {
+                if (!hasSender || !hasCmdAccess("спроби", sender.username)) {
                     sendMessage(token, chatId, std::string("⛔ Видавати спроби олівця може лише власник бота (") + OWNER_DISPLAY + ").");
                 } else {
                     std::string target;
@@ -5038,7 +5099,7 @@ int main() {
                                 if (!isAdminUsername(nick)) { extraAllowedSet().insert(nick); saveExtraAllowed(); }   // щоб бот його слухав
                             } else {
                                 cmdAccessSet().erase(gk);
-                                if (def && def->adminByDefault && isAdminUsername(nick)) cmdAccessSet().insert(dk);
+                                if (def && (def->level == 0 || (def->level == 1 && isAdminUsername(nick)))) cmdAccessSet().insert(dk);
                             }
                             const bool ok = saveCmdAccess();
                             sendMessage(token, chatId,
@@ -5053,7 +5114,17 @@ int main() {
                         const bool deny = !it->empty() && (*it)[0] == '!';
                         cmdList += std::string(deny ? "\n🚫 " : "\n🎛 ") + (deny ? it->substr(1) : *it);
                     }
-                    if (!cmdList.empty()) cmdList = "\n\nДоступ до команд (команда|нік; 🚫 — забрано):" + cmdList;
+                    if (!cmdList.empty()) cmdList = "\n\nДоступ до команд (команда|нік; 🚫 — закрито):" + cmdList;
+                    {
+                        std::string keys0, keys1, keys2;
+                        for (size_t i = 0; i < CMD_DEFS_N; ++i) {
+                            std::string& t = CMD_DEFS[i].level == 0 ? keys0 : (CMD_DEFS[i].level == 1 ? keys1 : keys2);
+                            t += std::string(t.empty() ? "" : ", ") + CMD_DEFS[i].key;
+                        }
+                        cmdList += "\n\n🎛 Команди, доступом до яких можна керувати:\nтільки власник: " + keys2 +
+                                   "\nадміни: " + keys1 + "\nусі: " + keys0 +
+                                   "\n(дати/забрати доступ <команда> @нік; «усі» можна закрити окремим людям)";
+                    }
                     std::string list;
                     const size_t cnt = sizeof(ALLOWED_USERNAMES) / sizeof(ALLOWED_USERNAMES[0]);
                     for (size_t i = 0; i < cnt; ++i) list += std::string("• @") + ALLOWED_USERNAMES[i] + " (з коду)\n";
@@ -5063,7 +5134,7 @@ int main() {
                         "✍️ Формат (лише для власника):\n"
                         "дати доступ @нік — додати людину до тих, кого слухає бот\n"
                         "забрати доступ @нік — прибрати\n"
-                        "дати доступ ігнор @нік — дозволити людині команду (команди: ігнор, чат, олівець, тиша)\n"
+                        "дати доступ ігнор @нік — дозволити людині команду (будь-яка команда, список — у «доступ»)\n"
                         "забрати доступ чат @нік — забрати в людини команду\n\n"
                         "🔑 Доступ мають (+ адміни й власник завжди):\n" + (list.empty() ? std::string("—\n") : list) +
                         "\nℹ️ Позначка «з коду» — з масиву ALLOWED_USERNAMES, командою їх не прибрати." + cmdList);
@@ -5105,12 +5176,12 @@ int main() {
             else if (((w0 == "дати" || w0 == "видати" || w0 == "надати" ||
                        w0 == "забрати" || w0 == "зняти" || w0 == "відняти") &&
                       pm.low.size() > 1 && startsWith(pm.low[1], "адмін")) ||
-                     (w0 == "адміни" && hasSender && isOwnerUsername(sender.username))) {
+                     (w0 == "адміни" && hasSender && hasCmdAccess("адмінка", sender.username))) {
                 // Лише власник бота:
                 //   дати адмінку @нік      — зробити адміністратором
                 //   забрати адмінку @нік   — забрати права адміністратора
                 //   адміни                 — показати список адміністраторів
-                if (!hasSender || !isOwnerUsername(sender.username)) {
+                if (!hasSender || !hasCmdAccess("адмінка", sender.username)) {
                     sendMessage(token, chatId, std::string("⛔ Керувати адмінами може лише власник бота (") + OWNER_DISPLAY + ").");
                 } else if (w0 == "адміни" || pm.low.size() <= 2) {
                     std::string list;
@@ -5238,7 +5309,7 @@ int main() {
                     "👑 7. Дати адмінку / Give admin @нік, Забрати адмінку / Take admin @нік, Адміни / Admins — керування адмінами (лише власник бота);\n"
                     "🎟 8. Дати спроби / Give tries @нік 3 (або Дати спроби собі 5), Забрати спроби / Take tries @нік 2 — додаткові спроби «Збільшити олівець» понад одну на день (лише власник бота);\n"
 "🤫 9. Тиша / Silence 2 год (або 30 хв, 1 день / 2 hours, 30 min, 1 day; без часу — 1 год) — бот мовчить у чаті, працює лише завантаження відео; Тиша стоп — зняти; Тиша статус — скільки лишилось;\n"
-                    "🔑 10. Дати доступ / Give access @нік, Забрати доступ / Take access @нік, Доступ / Access — хто може користуватися ботом; Дати доступ ігнор @нік, Забрати доступ чат @нік — доступ до окремих команд (ігнор, чат, олівець, тиша) (лише власник бота);\n"
+                    "🔑 10. Дати доступ / Give access @нік, Забрати доступ / Take access @нік, Доступ / Access — хто може користуватися ботом; Дати доступ ігнор @нік, Забрати доступ погода @нік — доступ до будь-якої окремої команди (лише власник бота);\n"
                     "👑 11. Власник / Owner — показати, хто власник бота ("
                     + std::string(OWNER_DISPLAY) + ").");
             }

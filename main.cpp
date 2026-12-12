@@ -229,7 +229,16 @@ struct ParsedMsg {
 // ---- Адміністратори: список лежить у файлі admins.txt (ніки малими літерами, по одному в рядок). ----
 // ADMIN_USERNAMES — лише початкові адміни (записуються у файл при першому запуску).
 // Власник (OWNER_USERNAME) завжди адмін, його не можна позбавити прав, і лише він змінює список.
-static const char* const OWNER_USERNAME = "ostapuuu";
+//
+// ╔══════════════════════════════════════════════════════════════════════╗
+// ║  👑 ВЛАСНИК БОТА — @OstapUuU  (Telegram-нік, регістр не важливий)      ║
+// ║  Власник стоїть НАД адмінами: усе, що вміє адмін, вміє й він, плюс    ║
+// ║  те, що адміни не можуть: призначати/знімати адмінів, давати доступ,  ║
+// ║  ігнорувати навіть адмінів, видавати спроби олівця. Його самого       ║
+// ║  не можна ні зняти, ні заігнорити, ні заблокувати.                    ║
+// ╚══════════════════════════════════════════════════════════════════════╝
+static const char* const OWNER_USERNAME = "ostapuuu";      // для порівняння (малими літерами)
+static const char* const OWNER_DISPLAY  = "@OstapUuU";     // як показувати в повідомленнях
 
 static std::set<std::string>& adminSet() { static std::set<std::string> s; return s; }
 static std::string& adminsFilePath() { static std::string p; return p; }
@@ -266,7 +275,7 @@ static void loadAdmins() {
     }
     if (!exists)
         for (size_t i = 0; i < sizeof(ADMIN_USERNAMES) / sizeof(ADMIN_USERNAMES[0]); ++i)
-            adminSet().insert(ADMIN_USERNAMES[i]);
+            adminSet().insert(toLowerUa(ADMIN_USERNAMES[i]));
     adminSet().insert(OWNER_USERNAME);
     if (!exists) saveAdmins();
 }
@@ -278,11 +287,37 @@ static bool isAdminUsername(const std::string& username) {
     return adminSet().count(u) > 0;
 }
 
+// ---- Додатковий білий список (файл allowed_users.txt): власник додає/забирає людей командою
+//      «дати доступ @нік» / «забрати доступ @нік». Працює разом з ALLOWED_USERNAMES з коду. ----
+static std::set<std::string>& extraAllowedSet() { static std::set<std::string> s; return s; }
+static std::string& extraAllowedPath() { static std::string p; return p; }
+
+static bool saveExtraAllowed() {
+    if (extraAllowedPath().empty()) return false;
+    std::ofstream f(extraAllowedPath().c_str(), std::ios::trunc);
+    if (!f.is_open()) return false;
+    for (std::set<std::string>::const_iterator it = extraAllowedSet().begin(); it != extraAllowedSet().end(); ++it)
+        f << *it << "\n";
+    f.flush();
+    return f.good();
+}
+
+static void loadExtraAllowed() {
+    extraAllowedSet().clear();
+    std::ifstream f(extraAllowedPath().c_str());
+    std::string line;
+    while (std::getline(f, line)) {
+        line = toLowerUa(trim(line));
+        if (!line.empty()) extraAllowedSet().insert(line);
+    }
+}
+
 // Перевірка проти ALLOWED_USERNAMES (порожній список = обмеження вимкнене, відповідаємо всім)
 static bool isAllowedUsername(const std::string& username) {
     const size_t cnt = sizeof(ALLOWED_USERNAMES) / sizeof(ALLOWED_USERNAMES[0]);
     if (cnt == 0) return true;                 // список не заданий — обмежень немає
     if (isAdminUsername(username)) return true; // адміни й власник завжди мають доступ
+    if (!username.empty() && extraAllowedSet().count(toLowerUa(username))) return true;   // додані командою
     if (!username.empty()) {
         std::string lo = toLowerUa(username);
         for (size_t i = 0; i < cnt; ++i)
@@ -315,14 +350,14 @@ static void applyEnglishAliases(std::vector<std::string>& low) {
         {"statistics","статистика"}, {"my","моя"},
         {"silence","тиша"}, {"mute","тиша"},
         {"ignore","ігнор"}, {"ban","бан"}, {"unban","розбан"}, {"unignore","розігнорувати"},
-        {"admins","адміни"}, {"disable","вимкнути"},
+        {"admins","адміни"}, {"disable","вимкнути"}, {"owner","власник"}, {"access","доступ"},
         {"storage","сховище"}, {"videotest","відеотест"}, {"commands","команди"}
     };
     static const char* const NEXT[][2] = {
         {"deadline","дедлайн"}, {"deadlines","дедлайн"},
         {"pencil","олівець"}, {"pencils","олівці"},
         {"tries","спроби"}, {"attempts","спроби"},
-        {"admin","адмін"}, {"morning","ранок"},
+        {"admin","адмін"}, {"access","доступ"}, {"morning","ранок"},
         {"stats","статистика"}, {"statistics","статистика"},
         {"relay","пересилання"}, {"status","статус"}, {"me","я"}, {"chat","чат"}
     };
@@ -593,8 +628,9 @@ static bool setSilence(const std::string& dataDir, long long chatId, time_t unti
 }
 
 // «2 год», «2год», «30 хв», «1 день», «15» (без одиниці = хвилини); без аргументів — 1 година. Максимум 7 діб.
-static bool parseSilenceMinutes(const std::vector<std::string>& low, size_t from, long long& minutes) {
-    if (from >= low.size()) { minutes = 60; return true; }
+static bool parseSilenceMinutes(const std::vector<std::string>& low, size_t from, long long& minutes,
+                                long long defMin = 60, long long maxMin = 7LL * 1440) {
+    if (from >= low.size()) { minutes = defMin; return true; }
     const std::string& a = low[from];
     size_t i = 0;
     while (i < a.size() && std::isdigit((unsigned char)a[i])) ++i;
@@ -608,7 +644,7 @@ static bool parseSilenceMinutes(const std::vector<std::string>& low, size_t from
     else if (startsWith(unit, "год") || startsWith(unit, "hour") || unit == "г" || unit == "h") mul = 60;
     else if (startsWith(unit, "д") || startsWith(unit, "day") || unit == "d") mul = 1440;
     else return false;
-    minutes = std::min<long long>(n * mul, 7LL * 1440);
+    minutes = std::min<long long>(n * mul, maxMin);
     return true;
 }
 
@@ -3980,37 +4016,69 @@ static void handleTranslateCallback(const std::string& token, const std::set<lon
 
 // ======================= Ігнор (бан) користувачів =======================
 // У файлі ignored.txt лежать id та/або ніки (малими літерами), по одному в рядок. Діє в усіх чатах.
-static std::set<std::string> loadIgnored(const std::string& dataDir) {
-    std::set<std::string> s;
+// Формат рядка: «ключ» (назавжди) або «ключ|unix-час» (ігнор діє до цього часу, потім знімається сам).
+// Адмінів ігнорувати може лише ВЛАСНИК (@OstapUuU). Самого власника ігнорувати не можна ніколи.
+//
+// Ігнор за замовчуванням, якщо час не вказано: 0 = назавжди. Постав 240, щоб без часу було 4 години.
+static const long long IGNORE_DEFAULT_MINUTES = 0;
+static const long long IGNORE_MAX_MINUTES     = 365LL * 1440;   // максимум для «ігнор @нік 30 день»
+
+typedef std::map<std::string, long long> IgnoreMap;   // ключ -> до якого часу (0 = назавжди)
+
+static IgnoreMap loadIgnoredMap(const std::string& dataDir) {
+    IgnoreMap m;
     std::ifstream f(dataPath(dataDir, "ignored.txt").c_str());
     std::string line;
+    const long long now = (long long)time(nullptr);
     while (std::getline(f, line)) {
         line = trim(line);
-        if (!line.empty()) s.insert(line);
+        if (line.empty()) continue;
+        long long until = 0;
+        size_t bar = line.find('|');
+        if (bar != std::string::npos) {
+            until = std::strtoll(line.c_str() + bar + 1, nullptr, 10);
+            line = trim(line.substr(0, bar));
+            if (until > 0 && until <= now) continue;       // термін вийшов — ігнор знято
+        }
+        if (!line.empty()) m[line] = until;
     }
-    return s;
+    return m;
 }
 
-static void saveIgnored(const std::string& dataDir, const std::set<std::string>& s) {
+static void saveIgnoredMap(const std::string& dataDir, const IgnoreMap& m) {
     std::ofstream f(dataPath(dataDir, "ignored.txt").c_str(), std::ios::trunc);
-    for (std::set<std::string>::const_iterator it = s.begin(); it != s.end(); ++it) f << *it << "\n";
+    for (IgnoreMap::const_iterator it = m.begin(); it != m.end(); ++it) {
+        f << it->first;
+        if (it->second > 0) f << "|" << it->second;
+        f << "\n";
+    }
 }
 
 static bool isIgnored(const std::string& dataDir, const Member& m) {
-    if (isAdminUsername(m.username)) return false;      // адмінів ігнорувати не можна
-    std::set<std::string> s = loadIgnored(dataDir);
+    if (isOwnerUsername(m.username)) return false;      // власника ігнорувати не можна
+    IgnoreMap s = loadIgnoredMap(dataDir);
     if (s.empty()) return false;
     if (s.count(std::to_string(m.id))) return true;
     return !m.username.empty() && s.count(toLowerUa(m.username)) > 0;
 }
 
-// ban=true — додати в ігнор, false — зняти. Повертає текст відповіді.
+// Текст для списку ігнору: скільки ще лишилось
+static std::string ignoreLeftLabel(long long until) {
+    if (until <= 0) return "назавжди";
+    const long long left = until - (long long)time(nullptr);
+    return "ще " + formatMinutes(left > 0 ? (left + 59) / 60 : 0);
+}
+
+// ban=true — додати в ігнор (minutes>0 — на стільки хвилин, 0 — назавжди), false — зняти.
+// byOwner — команду дав власник: лише він може ігнорувати адмінів.
 static std::string setIgnored(const std::string& dataDir, const std::string& membersPath,
-                              const std::string& nickLow, bool ban) {
+                              const std::string& nickLow, bool ban, long long minutes, bool byOwner) {
     std::vector<Member> members = loadMembers(membersPath);
     const Member* f = findMember(members, nickLow);
-    if (isAdminUsername(nickLow) || (f && isAdminUsername(f->username)))
-        return "⛔ Адміністратора ігнорувати не можна.";
+    if (isOwnerUsername(nickLow) || (f && isOwnerUsername(f->username)))
+        return std::string("⛔ Власника (") + OWNER_DISPLAY + ") ігнорувати не можна.";
+    if (ban && !byOwner && (isAdminUsername(nickLow) || (f && isAdminUsername(f->username))))
+        return std::string("⛔ Адміністратора може заігнорити лише власник бота (") + OWNER_DISPLAY + ").";
 
     std::vector<std::string> keys;
     std::string shown;
@@ -4022,13 +4090,16 @@ static std::string setIgnored(const std::string& dataDir, const std::string& mem
         keys.push_back(nickLow);
         shown = "@" + nickLow;
     }
-    std::set<std::string> s = loadIgnored(dataDir);
+    const long long until = (ban && minutes > 0) ? (long long)time(nullptr) + minutes * 60 : 0;
+    IgnoreMap s = loadIgnoredMap(dataDir);
     for (size_t i = 0; i < keys.size(); ++i) {
-        if (ban) s.insert(keys[i]); else s.erase(keys[i]);
+        if (ban) s[keys[i]] = until; else s.erase(keys[i]);
     }
-    saveIgnored(dataDir, s);
-    return ban ? "🙈 Тепер я ігнорую: " + shown + "\nЗняти: розбан @нік"
-               : "👀 Знову слухаю: " + shown;
+    saveIgnoredMap(dataDir, s);
+    if (!ban) return "👀 Знову слухаю: " + shown;
+    return "🙈 Тепер я ігнорую: " + shown +
+           (minutes > 0 ? " на " + formatMinutes(minutes) + " (до " + timeLabel((time_t)until) + ")" : std::string(" (назавжди)")) +
+           "\nЗняти: розбан @нік";
 }
 
 // Чи є path окремим змонтованим томом (Linux: дивимось /proc/mounts).
@@ -4204,6 +4275,9 @@ int main() {
     g_dataDir = dataDir;
     adminsFilePath() = dataPath(dataDir, "admins.txt");
     loadAdmins();
+    extraAllowedPath() = dataPath(dataDir, "allowed_users.txt");
+    loadExtraAllowed();
+    std::cout << "👑 Власник: " << OWNER_DISPLAY << std::endl;
     std::cout << "👑 Адмінів: " << adminSet().size() << " (файл " << adminsFilePath() << ")" << std::endl;
     graphLoadSubs();
 
@@ -4801,7 +4875,7 @@ int main() {
                 //   дати спроби собі [N]     — те саме собі
                 //   забрати спроби @нік [N]  — забрати спроби
                 if (!hasSender || !isOwnerUsername(sender.username)) {
-                    sendMessage(token, chatId, "⛔ Видавати спроби олівця може лише власник бота.");
+                    sendMessage(token, chatId, std::string("⛔ Видавати спроби олівця може лише власник бота (") + OWNER_DISPLAY + ").");
                 } else {
                     std::string target;
                     long long n = 1;
@@ -4857,6 +4931,68 @@ int main() {
                     }
                 }
             }
+            else if ((w0 == "власник" || w0 == "owner") && pm.low.size() == 1) {
+                sendMessage(token, chatId, std::string("👑 Власник цього бота — ") + OWNER_DISPLAY +
+                                           ".\nВін головніший за всіх адмінів: лише він призначає/знімає адмінів, "
+                                           "дає доступ і може заігнорити будь-кого.");
+            }
+            else if (((w0 == "дати" || w0 == "видати" || w0 == "надати" || w0 == "додати" || w0 == "додай" ||
+                       w0 == "забрати" || w0 == "зняти" || w0 == "видалити" || w0 == "прибрати") &&
+                      pm.low.size() > 1 && startsWith(pm.low[1], "доступ")) ||
+                     (w0 == "доступ" && hasSender && isOwnerUsername(sender.username))) {
+                // Лише власник бота (@OstapUuU) — білий список, хто взагалі може користуватися ботом:
+                //   дати доступ @нік  | додати доступ @нік   — додати людину за юзернеймом
+                //   забрати доступ @нік | зняти доступ @нік  — прибрати
+                //   доступ                                    — показати список
+                if (!hasSender || !isOwnerUsername(sender.username)) {
+                    sendMessage(token, chatId, std::string("⛔ Давати доступ може лише власник бота (") + OWNER_DISPLAY + ").");
+                } else if (w0 == "доступ" || pm.low.size() <= 2) {
+                    std::string list;
+                    const size_t cnt = sizeof(ALLOWED_USERNAMES) / sizeof(ALLOWED_USERNAMES[0]);
+                    for (size_t i = 0; i < cnt; ++i) list += std::string("• @") + ALLOWED_USERNAMES[i] + " (з коду)\n";
+                    for (std::set<std::string>::iterator it = extraAllowedSet().begin(); it != extraAllowedSet().end(); ++it)
+                        list += "• @" + *it + "\n";
+                    sendMessage(token, chatId,
+                        "✍️ Формат (лише для власника):\n"
+                        "дати доступ @нік — додати людину до тих, кого слухає бот\n"
+                        "забрати доступ @нік — прибрати\n\n"
+                        "🔑 Доступ мають (+ адміни й власник завжди):\n" + (list.empty() ? std::string("—\n") : list) +
+                        "\nℹ️ Позначка «з коду» — з масиву ALLOWED_USERNAMES, командою їх не прибрати.");
+                } else {
+                    const bool grant = (w0 == "дати" || w0 == "видати" || w0 == "надати" || w0 == "додати" || w0 == "додай");
+                    std::vector<Member> members = loadMembers(membersPath);
+                    const Member* f = findMember(members, pm.low[2]);
+                    std::string nick = f ? toLowerUa(f->username) : pm.low[2];
+                    bool nickOk = !nick.empty() && nick.size() <= 32;
+                    for (size_t i = 0; nickOk && i < nick.size(); ++i) {
+                        const char c = nick[i];
+                        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) nickOk = false;
+                    }
+                    if (!nickOk) {
+                        sendMessage(token, chatId, "⚠️ Вкажи юзернейм у Telegram, напр.: дати доступ @username");
+                    } else if (isAdminUsername(nick)) {
+                        sendMessage(token, chatId, "ℹ️ @" + nick + " — адмін/власник, доступ у нього й так є.");
+                    } else if (grant) {
+                        if (extraAllowedSet().count(nick)) {
+                            sendMessage(token, chatId, "ℹ️ @" + nick + " уже має доступ.");
+                        } else {
+                            extraAllowedSet().insert(nick);
+                            sendMessage(token, chatId, saveExtraAllowed()
+                                ? "✅ @" + nick + " тепер має доступ до бота."
+                                : "⚠️ @" + nick + " отримав доступ, але не вдалося зберегти у файл (перевір DATA_DIR / том) — після рестарту зникне.");
+                        }
+                    } else {
+                        if (!extraAllowedSet().count(nick)) {
+                            sendMessage(token, chatId, "ℹ️ @" + nick + " не було в доданих командою (якщо він у ALLOWED_USERNAMES в коді — прибери його звідти).");
+                        } else {
+                            extraAllowedSet().erase(nick);
+                            sendMessage(token, chatId, saveExtraAllowed()
+                                ? "🗑 @" + nick + " більше не має доступу."
+                                : "⚠️ Доступ у @" + nick + " забрано, але не вдалося зберегти у файл — після рестарту повернеться.");
+                        }
+                    }
+                }
+            }
             else if (((w0 == "дати" || w0 == "видати" || w0 == "надати" ||
                        w0 == "забрати" || w0 == "зняти" || w0 == "відняти") &&
                       pm.low.size() > 1 && startsWith(pm.low[1], "адмін")) ||
@@ -4866,11 +5002,11 @@ int main() {
                 //   забрати адмінку @нік   — забрати права адміністратора
                 //   адміни                 — показати список адміністраторів
                 if (!hasSender || !isOwnerUsername(sender.username)) {
-                    sendMessage(token, chatId, "⛔ Керувати адмінами може лише власник бота.");
+                    sendMessage(token, chatId, std::string("⛔ Керувати адмінами може лише власник бота (") + OWNER_DISPLAY + ").");
                 } else if (w0 == "адміни" || pm.low.size() <= 2) {
                     std::string list;
                     for (std::set<std::string>::iterator it = adminSet().begin(); it != adminSet().end(); ++it)
-                        list += (*it == OWNER_USERNAME ? "👑 @" : "• @") + *it + "\n";
+                        list += (*it == OWNER_USERNAME ? std::string("👑 ") + OWNER_DISPLAY + " — ВЛАСНИК\n" : "• @" + *it + "\n");
                     sendMessage(token, chatId,
                         "✍️ Формат (лише для власника):\n"
                         "дати адмінку @нік — призначити адміна\n"
@@ -4889,8 +5025,8 @@ int main() {
                     if (!nickOk) {
                         sendMessage(token, chatId, "⚠️ Вкажи нік у Telegram, напр.: дати адмінку @username");
                     } else if (nick == OWNER_USERNAME) {
-                        sendMessage(token, chatId, grant ? "👑 Власник і так має всі права."
-                                                         : "⛔ У власника не можна забрати адмінку.");
+                        sendMessage(token, chatId, grant ? std::string("👑 ") + OWNER_DISPLAY + " — власник, у нього і так усі права."
+                                                         : std::string("⛔ У власника (") + OWNER_DISPLAY + ") не можна забрати адмінку.");
                     } else if (grant) {
                         if (adminSet().count(nick)) {
                             sendMessage(token, chatId, "ℹ️ @" + nick + " уже адмін.");
@@ -4919,30 +5055,43 @@ int main() {
             else if (w0 == "ігнор" || w0 == "ігнорувати" || w0 == "бан" || w0 == "забанити" ||
                      w0 == "розбан" || w0 == "розбанити" || w0 == "розігнорувати" ||
                      (w0 == "зняти" && pm.low.size() > 1 && startsWith(pm.low[1], "ігнор"))) {
-                // Тільки адмін:  ігнор @нік | бан @нік   — бот перестає реагувати на людину
+                // Тільки адмін:  ігнор @нік | бан @нік          — бот перестає реагувати на людину (назавжди)
+                //                ігнор @нік 4 год | 30 хв | 1 день — ігнор на час, потім знімається сам
                 //                розбан @нік | зняти ігнор @нік — знову слухає
+                // Адмінів може заігнорити лише власник (@OstapUuU).
+                const bool senderIsOwner = hasSender && isOwnerUsername(sender.username);
                 if (!hasSender || !isAdminUsername(sender.username)) {
                     sendMessage(token, chatId, "⛔ Ця команда лише для адміністратора.");
                 } else {
                     const bool unban = (w0 == "розбан" || w0 == "розбанити" || w0 == "розігнорувати" || w0 == "зняти");
                     const size_t ti = (w0 == "зняти") ? 2 : 1;
                     if (pm.low.size() <= ti) {
-                        std::set<std::string> ign = loadIgnored(dataDir);
+                        IgnoreMap ign = loadIgnoredMap(dataDir);
                         std::string list;
-                        for (std::set<std::string>::iterator it = ign.begin(); it != ign.end(); ++it)
-                            list += "• " + *it + "\n";
+                        for (IgnoreMap::iterator it = ign.begin(); it != ign.end(); ++it)
+                            list += "• " + it->first + " — " + ignoreLeftLabel(it->second) + "\n";
                         sendMessage(token, chatId,
-                            "✍️ Формат (лише для адміна):\nігнор @нік — ігнорувати людину\nрозбан @нік — зняти ігнор\n\n" +
+                            "✍️ Формат (лише для адміна):\n"
+                            "ігнор @нік — ігнорувати людину назавжди\n"
+                            "ігнор @нік 4 год — ігнор на 4 години (також: 30 хв, 1 день)\n"
+                            "розбан @нік — зняти ігнор\n" +
+                            std::string(senderIsOwner ? "👑 Ти власник — можеш ігнорувати й адмінів.\n" : "") + "\n" +
                             (list.empty() ? std::string("Список ігнору порожній.") : "🙈 Зараз ігноруються (id / ніки):\n" + list));
                     } else {
-                        sendMessage(token, chatId, setIgnored(dataDir, membersPath, pm.low[ti], !unban));
+                        long long mins = 0;
+                        if (!unban && !parseSilenceMinutes(pm.low, ti + 1, mins, IGNORE_DEFAULT_MINUTES, IGNORE_MAX_MINUTES)) {
+                            sendMessage(token, chatId,
+                                "⚠️ Не зрозумів час. Приклади: ігнор @нік 4 год | ігнор @нік 30 хв | ігнор @нік 1 день");
+                        } else {
+                            sendMessage(token, chatId, setIgnored(dataDir, membersPath, pm.low[ti], !unban, mins, senderIsOwner));
+                        }
                     }
                 }
             }
             else if (w0 == "хелп2" || w0 == "help2" || ((w0 == "хелп" || w0 == "help") && pm.low.size() > 1 && pm.low[1] == "2")) {
                 sendMessage(token, chatId,
                     "🛠 Додаткові команди (для адміністраторів):\n\n"
-                    "🙈 1. Ігнор @нік / Ignore @нік (або Бан / Ban @нік) — бот перестає реагувати на людину в усіх чатах;\n"
+                    "🙈 1. Ігнор @нік / Ignore @нік (або Бан / Ban @нік) — бот перестає реагувати на людину в усіх чатах; з часом — Ігнор @нік 4 год (або 30 хв, 1 день): ігнор зніметься сам. Адмінів ігнорує лише власник;\n"
                     "👀 2. Розбан / Unban @нік (або Зняти ігнор / Unignore @нік) — знову слухати людину;\n"
                     "📋 3. Ігнор / Ignore — без ніка показує список тих, кого ігнорують;\n"
                     "📨 4. Чат / Chat — (у приватному чаті з ботом) кнопки вибору чату: усе, що ти напишеш боту, він надішле в обраний чат як звичайне повідомлення;\n"
@@ -4950,7 +5099,10 @@ int main() {
                     "🚫 6. Вимкнути пересилання / Disable relay — зупинити пересилання (також є кнопка в меню «Чат»);\n"
                     "👑 7. Дати адмінку / Give admin @нік, Забрати адмінку / Take admin @нік, Адміни / Admins — керування адмінами (лише власник бота);\n"
                     "🎟 8. Дати спроби / Give tries @нік 3 (або Дати спроби собі 5), Забрати спроби / Take tries @нік 2 — додаткові спроби «Збільшити олівець» понад одну на день (лише власник бота);\n"
-                    "🤫 9. Тиша / Silence 2 год (або 30 хв, 1 день / 2 hours, 30 min, 1 day; без часу — 1 год) — бот мовчить у чаті, працює лише завантаження відео; Тиша стоп — зняти; Тиша статус — скільки лишилось.");
+"🤫 9. Тиша / Silence 2 год (або 30 хв, 1 день / 2 hours, 30 min, 1 day; без часу — 1 год) — бот мовчить у чаті, працює лише завантаження відео; Тиша стоп — зняти; Тиша статус — скільки лишилось;\n"
+                    "🔑 10. Дати доступ / Give access @нік, Забрати доступ / Take access @нік, Доступ / Access — хто може користуватися ботом (лише власник бота);\n"
+                    "👑 11. Власник / Owner — показати, хто власник бота ("
+                    + std::string(OWNER_DISPLAY) + ").");
             }
             else if (w0 == "статистика" || w0 == "стата" || w0 == "стат" || w0 == "stats" ||
                      (w0 == "моя" && pm.low.size() > 1 && startsWith(pm.low[1], "стат"))) {

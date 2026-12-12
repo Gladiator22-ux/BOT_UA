@@ -337,6 +337,8 @@ static const CmdDef CMD_DEFS[] = {
     { "переклад",    0, "переклад" },
     { "відео",       0, "відео/фото з TikTok та Instagram" },
     { "пп",          0, "писати боту в особисті (пп)" },
+    { "посилання",   0, "дивитися список посилань" },
+    { "лінки",       2, "додавати/видаляти посилання" },
     { "допомога",    0, "старт / help / команди" },
     { "сховище",     0, "сховище" },
     { "відеотест",   0, "відеотест" }
@@ -385,7 +387,7 @@ static std::string cmdKeyFromWord(const std::string& w) {
         {"графік","графік"}, {"graph","графік"}, {"світло","графік"},
         {"група","група"}, {"group","група"},
         {"переклад","переклад"}, {"translate","переклад"},
-        {"пп","пп"}, {"dm","пп"}, {"приват","пп"}, {"особисті","пп"}, {"private","пп"},
+        {"посилання","посилання"}, {"links","посилання"}, {"лінки","лінки"}, {"пп","пп"}, {"dm","пп"}, {"приват","пп"}, {"особисті","пп"}, {"private","пп"},
         {"відео","відео"}, {"video","відео"}, {"tiktok","відео"}, {"тікток","відео"}, {"instagram","відео"},
         {"допомога","допомога"}, {"help","допомога"}, {"старт","допомога"}, {"start","допомога"}, {"команди","допомога"},
         {"сховище","сховище"}, {"відеотест","відеотест"}
@@ -450,14 +452,14 @@ static void applyEnglishAliases(std::vector<std::string>& low) {
         {"statistics","статистика"}, {"my","моя"},
         {"silence","тиша"}, {"mute","тиша"},
         {"ignore","ігнор"}, {"ban","бан"}, {"unban","розбан"}, {"unignore","розігнорувати"},
-        {"admins","адміни"}, {"disable","вимкнути"}, {"owner","власник"}, {"access","доступ"},
+        {"admins","адміни"}, {"links","посилання"}, {"users","користувачі"}, {"disable","вимкнути"}, {"owner","власник"}, {"access","доступ"},
         {"storage","сховище"}, {"videotest","відеотест"}, {"commands","команди"}
     };
     static const char* const NEXT[][2] = {
         {"deadline","дедлайн"}, {"deadlines","дедлайн"},
         {"pencil","олівець"}, {"pencils","олівці"},
         {"tries","спроби"}, {"attempts","спроби"},
-        {"admin","адмін"}, {"access","доступ"}, {"morning","ранок"},
+        {"admin","адмін"}, {"link","посилання"}, {"access","доступ"}, {"morning","ранок"},
         {"stats","статистика"}, {"statistics","статистика"},
         {"relay","пересилання"}, {"status","статус"}, {"me","я"}, {"chat","чат"}
     };
@@ -4202,6 +4204,39 @@ static std::string setIgnored(const std::string& dataDir, const std::string& mem
            "\nЗняти: розбан @нік";
 }
 
+// ======================= Список посилань =======================
+// Файл links.txt: рядок «опис<TAB>посилання». Додає/видаляє власник (або кому він дав доступ «лінки»), дивляться всі.
+typedef std::vector<std::pair<std::string, std::string> > LinkList;
+
+static LinkList loadLinks(const std::string& dataDir) {
+    LinkList v;
+    std::ifstream f(dataPath(dataDir, "links.txt").c_str());
+    std::string line;
+    while (std::getline(f, line)) {
+        if (!line.empty() && line[line.size() - 1] == '\r') line.erase(line.size() - 1);
+        size_t t = line.find('\t');
+        if (t == std::string::npos) continue;
+        v.push_back(std::make_pair(line.substr(0, t), line.substr(t + 1)));
+    }
+    return v;
+}
+
+static bool saveLinks(const std::string& dataDir, const LinkList& v) {
+    std::ofstream f(dataPath(dataDir, "links.txt").c_str(), std::ios::trunc);
+    if (!f.is_open()) return false;
+    for (size_t i = 0; i < v.size(); ++i) f << v[i].first << "\t" << v[i].second << "\n";
+    f.flush();
+    return f.good();
+}
+
+static std::string linksText(const LinkList& v) {
+    if (v.empty()) return "📭 Список посилань порожній.";
+    std::string out = "🔗 Посилання:\n";
+    for (size_t i = 0; i < v.size(); ++i)
+        out += "\n" + std::to_string(i + 1) + ". " + v[i].first + "\n" + v[i].second + "\n";
+    return out;
+}
+
 // Чи є path окремим змонтованим томом (Linux: дивимось /proc/mounts).
 // Без тому файли лежать у контейнері й зникають при кожному деплої.
 static bool isMountPoint(const std::string& path) {
@@ -5097,6 +5132,109 @@ int main() {
                     }
                 }
             }
+            else if (w0 == "посилання" && pm.low.size() == 1) {
+                sendMessage(token, chatId, linksText(loadLinks(dataDir)));
+            }
+            else if (isAddVerb && pm.low.size() > 1 && startsWith(pm.low[1], "посил")) {
+                // додати посилання <опис> <https://...>  — лише власник (або кому він дав доступ «лінки»)
+                if (!hasSender || !hasCmdAccess("лінки", sender.username)) {
+                    sendMessage(token, chatId, std::string("⛔ Додавати й видаляти посилання може лише власник бота (") + OWNER_DISPLAY + ").");
+                } else {
+                    std::vector<std::string> raw;
+                    { std::string cur;
+                      for (size_t i = 0; i <= msgText.size(); ++i) {
+                          if (i == msgText.size() || std::isspace((unsigned char)msgText[i])) { if (!cur.empty()) { raw.push_back(cur); cur.clear(); } }
+                          else cur += msgText[i];
+                      } }
+                    std::string url, desc;
+                    for (size_t i = 2; i < raw.size(); ++i) {
+                        const std::string lw = toLowerUa(raw[i]);
+                        if (url.empty() && (startsWith(lw, "http://") || startsWith(lw, "https://") || startsWith(lw, "www."))) {
+                            url = raw[i];
+                            if (startsWith(lw, "www.")) url = "https://" + url;
+                        } else {
+                            desc += (desc.empty() ? "" : " ") + raw[i];
+                        }
+                    }
+                    if (url.empty()) {
+                        sendMessage(token, chatId, "✍️ Формат:\nдодати посилання Опис https://посилання\n\nВидалити: видалити посилання 1");
+                    } else {
+                        if (desc.empty()) desc = url;
+                        if (desc.size() > 200) desc = utf8Cut(desc, 200);
+                        LinkList v = loadLinks(dataDir);
+                        if (v.size() >= 50) {
+                            sendMessage(token, chatId, "⚠️ Уже 50 посилань — видали зайві: видалити посилання 1");
+                        } else {
+                            v.push_back(std::make_pair(desc, url));
+                            sendMessage(token, chatId, saveLinks(dataDir, v)
+                                ? "✅ Додано посилання №" + std::to_string(v.size()) + ": " + desc
+                                : "❌ Не вдалося зберегти (перевір DATA_DIR / том).");
+                        }
+                    }
+                }
+            }
+            else if (isDelVerb && pm.low.size() > 1 && startsWith(pm.low[1], "посил")) {
+                // видалити посилання 1 [3 ...]
+                if (!hasSender || !hasCmdAccess("лінки", sender.username)) {
+                    sendMessage(token, chatId, std::string("⛔ Додавати й видаляти посилання може лише власник бота (") + OWNER_DISPLAY + ").");
+                } else {
+                    std::set<size_t> del;
+                    for (size_t i = 2; i < pm.low.size(); ++i)
+                        if (allDigits(pm.low[i]) && pm.low[i].size() <= 4) del.insert((size_t)std::strtoul(pm.low[i].c_str(), nullptr, 10));
+                    LinkList v = loadLinks(dataDir);
+                    std::string done, bad;
+                    for (std::set<size_t>::reverse_iterator it = del.rbegin(); it != del.rend(); ++it) {
+                        if (*it >= 1 && *it <= v.size()) { v.erase(v.begin() + (*it - 1)); done = std::to_string(*it) + (done.empty() ? "" : ", ") + done; }
+                        else bad += (bad.empty() ? "" : ", ") + std::to_string(*it);
+                    }
+                    if (del.empty()) {
+                        sendMessage(token, chatId, "✍️ Формат: видалити посилання 1 (або кілька: видалити посилання 1 3)\n\n" + linksText(v));
+                    } else if (done.empty()) {
+                        sendMessage(token, chatId, "⚠️ Немає посилання з таким номером: " + bad + "\n\n" + linksText(v));
+                    } else {
+                        const bool ok = saveLinks(dataDir, v);
+                        sendMessage(token, chatId, std::string(ok ? "🗑 Видалено №" + done + (bad.empty() ? "" : " (немає: " + bad + ")")
+                                                                : "⚠️ Видалено, але не вдалося зберегти у файл — після рестарту повернеться.") +
+                                                   "\n\n" + linksText(v));
+                    }
+                }
+            }
+            else if ((w0 == "користувачі" || w0 == "users") && pm.low.size() == 1) {
+                // Лише власник: хто що має
+                if (!hasSender || !isOwnerUsername(sender.username)) {
+                    sendMessage(token, chatId, std::string("⛔ Ця команда лише для власника бота (") + OWNER_DISPLAY + ").");
+                } else {
+                    std::string out = std::string("👑 Власник: ") + OWNER_DISPLAY + "\n";
+                    out += "\n🛡 Адміни:\n";
+                    for (std::set<std::string>::iterator it = adminSet().begin(); it != adminSet().end(); ++it)
+                        if (*it != OWNER_USERNAME) out += "• @" + *it + "\n";
+                    out += "\n🔑 Мають доступ до бота:\n";
+                    { const size_t cnt = sizeof(ALLOWED_USERNAMES) / sizeof(ALLOWED_USERNAMES[0]);
+                      for (size_t i = 0; i < cnt; ++i) out += std::string("• @") + ALLOWED_USERNAMES[i] + " (з коду)\n";
+                      for (std::set<std::string>::iterator it = extraAllowedSet().begin(); it != extraAllowedSet().end(); ++it)
+                          out += "• @" + *it + "\n"; }
+                    std::map<std::string, std::string> per;   // нік -> перелік змін
+                    for (std::set<std::string>::iterator it = cmdAccessSet().begin(); it != cmdAccessSet().end(); ++it) {
+                        const bool deny = !it->empty() && (*it)[0] == '!';
+                        const std::string e = deny ? it->substr(1) : *it;
+                        const size_t bar = e.find('|');
+                        if (bar == std::string::npos) continue;
+                        std::string& r = per[e.substr(bar + 1)];
+                        r += std::string(r.empty() ? "" : ", ") + (deny ? "🚫" : "✅") + e.substr(0, bar);
+                    }
+                    out += "\n🎛 Окремі права на команди (✅ дано, 🚫 закрито):\n";
+                    if (per.empty()) out += "—\n";
+                    for (std::map<std::string, std::string>::iterator it = per.begin(); it != per.end(); ++it)
+                        out += "• @" + it->first + ": " + it->second + "\n";
+                    IgnoreMap ign = loadIgnoredMap(dataDir);
+                    out += "\n🙈 В ігнорі:\n";
+                    if (ign.empty()) out += "—\n";
+                    for (IgnoreMap::iterator it = ign.begin(); it != ign.end(); ++it)
+                        out += "• " + it->first + " — " + ignoreLeftLabel(it->second) + "\n";
+                    if (out.size() > 3800) out = utf8Cut(out, 3800);
+                    sendMessage(token, chatId, out);
+                }
+            }
             else if ((w0 == "власник" || w0 == "owner") && pm.low.size() == 1) {
                 sendMessage(token, chatId, std::string("👑 Власник цього бота — ") + OWNER_DISPLAY +
                                            ".\nВін головніший за всіх адмінів: лише він призначає/знімає адмінів, "
@@ -5325,6 +5463,11 @@ int main() {
                         "• Дати доступ @нік / Give access @нік — додати людину (за юзернеймом), яку слухає бот\n"
                         "• Забрати доступ @нік / Take access @нік — прибрати\n"
                         "• Доступ / Access — список і виданих команд\n\n"
+                        "👥 Користувачі / Users — хто адмін, хто має доступ, окремі права, ігнор\n"
+                        "🔗 Посилання (додавати/видаляти можеш ти або кому дав доступ «лінки»; дивитися може кожен)\n"
+                        "• Додати посилання Опис https://... — додати до списку\n"
+                        "• Видалити посилання 1 (або 1 3) — забрати за номером\n"
+                        "• Посилання — показати список\n\n"
                         "🔒 Особисті повідомлення боту\n"
                         "• Заборонити пп @нік — людина більше не може писати боту в пп\n"
                         "• Дозволити пп @нік — повернути\n\n"

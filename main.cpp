@@ -336,6 +336,7 @@ static const CmdDef CMD_DEFS[] = {
     { "група",       0, "підписка на групу відключень (пп)" },
     { "переклад",    0, "переклад" },
     { "відео",       0, "відео/фото з TikTok та Instagram" },
+    { "пп",          0, "писати боту в особисті (пп)" },
     { "допомога",    0, "старт / help / команди" },
     { "сховище",     0, "сховище" },
     { "відеотест",   0, "відеотест" }
@@ -384,6 +385,7 @@ static std::string cmdKeyFromWord(const std::string& w) {
         {"графік","графік"}, {"graph","графік"}, {"світло","графік"},
         {"група","група"}, {"group","група"},
         {"переклад","переклад"}, {"translate","переклад"},
+        {"пп","пп"}, {"dm","пп"}, {"приват","пп"}, {"особисті","пп"}, {"private","пп"},
         {"відео","відео"}, {"video","відео"}, {"tiktok","відео"}, {"тікток","відео"}, {"instagram","відео"},
         {"допомога","допомога"}, {"help","допомога"}, {"старт","допомога"}, {"start","допомога"}, {"команди","допомога"},
         {"сховище","сховище"}, {"відеотест","відеотест"}
@@ -4588,6 +4590,15 @@ int main() {
 
             { Member om; if (parseUserAt(chunk, msgPos, om)) spyRememberOwner(om); }
 
+            // --- Власник міг закрити людині доступ до пп з ботом («заборонити пп @нік») — тоді бот її не чує в пп ---
+            if (chatId > 0) {
+                Member pg;
+                if (parseUserAt(chunk, msgPos, pg) && !hasCmdAccess("пп", pg.username)) {
+                    std::cout << "🔒 пп заборонено: " << pg.id << std::endl;
+                    continue;
+                }
+            }
+
             // --- Пп з ботом: стікери, гіфки, фото, відео тощо від адміна -> копіюємо в обраний чат ---
             if (chatId > 0 && chunk.find("\"reply_to_message\"") == std::string::npos &&
                 hasMediaPayload(chunk, msgPos)) {
@@ -5055,6 +5066,37 @@ int main() {
                     }
                 }
             }
+            else if ((w0 == "заборонити" || w0 == "дозволити") && pm.low.size() > 1 && cmdKeyFromWord(pm.low[1]) == "пп") {
+                // Лише власник:  заборонити пп @нік — людина більше не може писати боту в особисті
+                //                дозволити пп @нік  — повернути
+                if (!hasSender || !isOwnerUsername(sender.username)) {
+                    sendMessage(token, chatId, std::string("⛔ Це може лише власник бота (") + OWNER_DISPLAY + ").");
+                } else if (pm.low.size() <= 2) {
+                    sendMessage(token, chatId, "✍️ Формат:\nзаборонити пп @нік — заборонити писати боту в особисті\nдозволити пп @нік — дозволити знову");
+                } else {
+                    std::vector<Member> members = loadMembers(membersPath);
+                    const Member* f = findMember(members, pm.low[2]);
+                    std::string nick = f ? toLowerUa(f->username) : pm.low[2];
+                    bool nickOk = !nick.empty() && nick.size() <= 32;
+                    for (size_t i = 0; nickOk && i < nick.size(); ++i) {
+                        const char c = nick[i];
+                        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) nickOk = false;
+                    }
+                    if (!nickOk) {
+                        sendMessage(token, chatId, "⚠️ Вкажи юзернейм, напр.: заборонити пп @username");
+                    } else if (nick == OWNER_USERNAME) {
+                        sendMessage(token, chatId, std::string("👑 ") + OWNER_DISPLAY + " — власник, йому заборонити не можна.");
+                    } else {
+                        const std::string dk = "!пп|" + nick;
+                        if (w0 == "заборонити") cmdAccessSet().insert(dk); else cmdAccessSet().erase(dk);
+                        const bool ok = saveCmdAccess();
+                        sendMessage(token, chatId,
+                            std::string(w0 == "заборонити" ? "🔒 @" + nick + " більше не може писати боту в пп."
+                                                           : "🔓 @" + nick + " знову може писати боту в пп.") +
+                            (ok ? "" : "\n⚠️ Не вдалося зберегти у файл (перевір DATA_DIR / том) — після рестарту зміна зникне."));
+                    }
+                }
+            }
             else if ((w0 == "власник" || w0 == "owner") && pm.low.size() == 1) {
                 sendMessage(token, chatId, std::string("👑 Власник цього бота — ") + OWNER_DISPLAY +
                                            ".\nВін головніший за всіх адмінів: лише він призначає/знімає адмінів, "
@@ -5283,6 +5325,9 @@ int main() {
                         "• Дати доступ @нік / Give access @нік — додати людину (за юзернеймом), яку слухає бот\n"
                         "• Забрати доступ @нік / Take access @нік — прибрати\n"
                         "• Доступ / Access — список і виданих команд\n\n"
+                        "🔒 Особисті повідомлення боту\n"
+                        "• Заборонити пп @нік — людина більше не може писати боту в пп\n"
+                        "• Дозволити пп @нік — повернути\n\n"
                         "🎛 Доступ до окремих команд (ігнор, чат, олівець, тиша)\n"
                         "• Дати доступ ігнор @нік — дозволити людині ігнор і розбан\n"
                         "• Дати доступ чат @нік — дозволити пересилання в чат\n"

@@ -6369,6 +6369,21 @@ static ScpProfile scpProfLoad(const std::string& dir, long long chatId, long lon
     std::ifstream f(scpPlayerFile(dir, "prof", chatId, playerId).c_str());
     if (f >> p.last >> p.brave >> p.careful >> p.self >> p.clues)
         for (int r = 0; r < SCP_ROLES; ++r) f >> p.times[r] >> p.ends[r] >> p.cycle[r];
+
+    // Гру почато ще до появи профілю — переносимо поточного персонажа зі збереження
+    for (int r = 0; r < SCP_ROLES; ++r) if (p.times[r]) return p;
+    const std::vector<ScpPlayer> v = scpLoad(scpPath(dir, chatId));
+    for (size_t i = 0; i < v.size(); ++i) {
+        const ScpPlayer& g = v[i];
+        if (g.id != playerId || g.role < 0) continue;
+        p.times[g.role] = p.cycle[g.role] = 1;
+        p.last = g.role;
+        p.brave = std::max(p.brave, g.brave);
+        p.self = std::max(p.self, g.self);
+        p.careful = std::max(p.careful, g.moves - g.brave - g.self);
+        const int found = g.clues.empty() ? 0 : 1 + (int)std::count(g.clues.begin(), g.clues.end(), ',');
+        p.clues = std::max(p.clues, found);
+    }
     return p;
 }
 

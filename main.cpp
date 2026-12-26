@@ -6437,40 +6437,70 @@ static std::string scpProfileText(const ScpProfile& p, const std::string& name) 
     return out;
 }
 
-static std::string scpAchievements(const ScpProfile& p) {
+static const int SCP_ACH_PAGES = 3;          // 0 легкі, 1 середні, 2 важкі
+
+static std::string scpAchievements(const ScpProfile& p, int page) {
     const ScpTotals t = scpTotals(p);
-    struct A { const char* title; const char* what; int have, need; };
+    int rare = 0, anom = 0;
+    for (int r = 0; r < SCP_ROLES; ++r)
+        if (p.times[r]) { if (SCP_RARITY[r] == 1) ++rare; if (SCP_IS_ANOM[r]) ++anom; }
+    struct A { int level; const char* title; const char* what; int have, need; };
     const A a[] = {
-        { "Перший крок", "зіграти першу гру", t.games, 1 },
-        { "Дійшов до кінця", "відкрити перший фінал", t.finished, 1 },
-        { "Переможець", "перша перемога", t.victories, 1 },
-        { "Легенда Фонду", "перемогти за 10 персонажів", t.victories, 10 },
-        { "Актор", "зіграти за 10 персонажів", t.played, 10 },
-        { "Всі обличчя", "зіграти за всіх персонажів", t.played, SCP_ROLES },
-        { "Щасливчик", "отримати легендарного персонажа", t.legendary, 1 },
-        { "Повна історія", "усі 5 фіналів одного персонажа", t.fullRoles, 1 },
-        { "Колекціонер", "відкрити 50 фіналів", t.finished, 50 },
-        { "Абсолют", "відкрити всі фінали", t.finished, SCP_ROLES * 5 },
-        { "Відчайдух", "50 ризикованих дій", p.brave, 50 },
-        { "Обачний", "100 обачних дій", p.careful, 100 },
-        { "Виживальник", "50 разів поберегти себе", p.self, 50 },
-        { "Детектив", "знайти 100 зачіпок", p.clues, 100 },
-        { "Не пощастило", "вперше загинути", t.deaths, 1 },
-        { "Голоси в голові", "вперше збожеволіти", t.mad, 1 } };
+        { 0, "Перший крок", "зіграти першу гру", t.games, 1 },
+        { 0, "Перша зачіпка", "знайти одну зачіпку", p.clues, 1 },
+        { 0, "Сміливець", "зробити першу ризиковану дію", p.brave, 1 },
+        { 0, "Не поспішай", "5 обачних дій", p.careful, 5 },
+        { 0, "Перепочинок", "вперше поберегти себе", p.self, 1 },
+        { 0, "Слідопит", "знайти 10 зачіпок", p.clues, 10 },
+        { 0, "Нове обличчя", "зіграти за 3 персонажів", t.played, 3 },
+        { 0, "Синя картка", "отримати рідкісного персонажа", rare, 1 },
+        { 0, "По той бік скла", "зіграти за аномалію", anom, 1 },
+        { 0, "Дійшов до кінця", "відкрити перший фінал", t.finished, 1 },
+        { 0, "Не пощастило", "вперше загинути", t.deaths, 1 },
+        { 0, "Голоси в голові", "вперше збожеволіти", t.mad, 1 },
+        { 1, "Переможець", "перша перемога", t.victories, 1 },
+        { 1, "Завсідник", "зіграти 10 ігор", t.games, 10 },
+        { 1, "Актор", "зіграти за 10 персонажів", t.played, 10 },
+        { 1, "Десять кінців", "відкрити 10 фіналів", t.finished, 10 },
+        { 1, "Відчайдух", "50 ризикованих дій", p.brave, 50 },
+        { 1, "Обачний", "100 обачних дій", p.careful, 100 },
+        { 1, "Виживальник", "50 разів поберегти себе", p.self, 50 },
+        { 1, "Детектив", "знайти 100 зачіпок", p.clues, 100 },
+        { 1, "Щасливчик", "отримати легендарного персонажа", t.legendary, 1 },
+        { 2, "Легенда Фонду", "перемогти за 10 персонажів", t.victories, 10 },
+        { 2, "Всі обличчя", "зіграти за всіх персонажів", t.played, SCP_ROLES },
+        { 2, "Повна історія", "усі 5 фіналів одного персонажа", t.fullRoles, 1 },
+        { 2, "Колекціонер", "відкрити 50 фіналів", t.finished, 50 },
+        { 2, "Архів пам'яті", "знайти 1000 зачіпок", p.clues, 1000 },
+        { 2, "Абсолют", "відкрити всі фінали", t.finished, SCP_ROLES * 5 } };
+    static const char* const LEVEL[SCP_ACH_PAGES] = { "🟢 Легкі", "🟡 Середні", "🔴 Важкі" };
     std::string open, locked;
-    int done = 0;
+    int done = 0, pageDone = 0, pageAll = 0;
     const int n = (int)(sizeof(a) / sizeof(a[0]));
     for (int i = 0; i < n; ++i) {
-        std::string line = std::string("\n") + a[i].title + "\n     За що: " + a[i].what;
-        if (a[i].have >= a[i].need) { ++done; open += "\n✅" + line.substr(1); }
+        const bool ok = a[i].have >= a[i].need;
+        done += ok;
+        if (a[i].level != page) continue;
+        ++pageAll; pageDone += ok;
+        std::string line = std::string(a[i].title) + "\n     За що: " + a[i].what;
+        if (ok) open += "\n✅ " + line;
         else {
-            locked += "\n🔒" + line.substr(1);
+            locked += "\n🔒 " + line;
             if (a[i].need > 1) locked += " (" + std::to_string(a[i].have) + "/" + std::to_string(a[i].need) + ")";
         }
     }
-    return "🏆 Досягнення: " + std::to_string(done) + " з " + std::to_string(n) +
-           "\n\n— Розблоковані —" + (open.empty() ? std::string("\nПоки жодного.") : open) +
-           (locked.empty() ? std::string() : "\n\n— Ще закриті —" + locked);
+    return "🏆 Досягнення: " + std::to_string(done) + " з " + std::to_string(n) + "\n" + LEVEL[page] + ": " +
+           std::to_string(pageDone) + " з " + std::to_string(pageAll) + "  (сторінка " + std::to_string(page + 1) +
+           "/" + std::to_string(SCP_ACH_PAGES) + ")\n" + open + (open.empty() || locked.empty() ? "" : "\n") + locked;
+}
+
+// Кнопки гортання сторінок досягнень
+static BtnRow scpAchNav(long long playerId, int page) {
+    BtnRow r;
+    const std::string pre = "fd|" + std::to_string(playerId) + "|0|0|ach";
+    if (page > 0) r.push_back(Btn("◀️ Попередня сторінка", pre + std::to_string(page - 1)));
+    if (page + 1 < SCP_ACH_PAGES) r.push_back(Btn("Наступна сторінка ▶️", pre + std::to_string(page + 1)));
+    return r;
 }
 
 static std::string scpBtn(const ScpPlayer& s, const std::string& act) {
@@ -6582,8 +6612,13 @@ static void handleScpCommand(const std::string& token, const std::string& dataDi
     }
     if (low.size() > 1 && (startsWith(low[1], "проф") || startsWith(low[1], "досяг"))) {
         const ScpProfile pr = scpProfLoad(dataDir, chatId, m.id);
-        scpSendTemp(token, chatId, m.id, cmdId, startsWith(low[1], "проф")
-                    ? scpProfileText(pr, m.name.empty() ? m.username : m.name) : scpAchievements(pr));
+        if (startsWith(low[1], "проф"))
+            scpSendTemp(token, chatId, m.id, cmdId, scpProfileText(pr, m.name.empty() ? m.username : m.name));
+        else {
+            std::vector<BtnRow> rows(1, scpAchNav(m.id, 0));
+            rows.push_back(BtnRow(1, Btn("🗑 Видалити повідомлення", scpFdData(m.id, "del", cmdId))));
+            tgSendKb(token, chatId, scpAchievements(pr, 0), kbJson(rows));
+        }
         return;
     }
     if (low.size() > 1 && startsWith(low[1], "істор")) {
@@ -6698,17 +6733,21 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
         tgEditKb(token, chatId, msgId, t, kbJson(rows));
         return;
     }
-    if (p[4] == "prof" || p[4] == "ach") {       // профіль і досягнення
+    if (p[4] == "prof" || startsWith(p[4], "ach")) {       // профіль і досягнення
         const bool prof = p[4] == "prof";
         const ScpProfile pr = scpProfLoad(dataDir, chatId, from.id);
+        int page = prof || p[4].size() < 4 ? 0 : atoi(p[4].c_str() + 3);
+        if (page < 0 || page >= SCP_ACH_PAGES) page = 0;
         const std::string t = prof ? scpProfileText(pr, from.name.empty() ? from.username : from.name)
-                                   : scpAchievements(pr);
+                                   : scpAchievements(pr, page);
         const ScpScreen sc = scpScreenLoad(dataDir, chatId, from.id);
         BtnRow nav;
         nav.push_back(Btn("📜 Історія", scpFdData(from.id, "hist")));
         nav.push_back(prof ? Btn("🏆 Досягнення", scpFdData(from.id, "ach"))
                            : Btn("👤 Профіль", scpFdData(from.id, "prof")));
-        std::vector<BtnRow> rows(1, nav);
+        std::vector<BtnRow> rows;
+        if (!prof) rows.push_back(scpAchNav(from.id, page));
+        rows.push_back(nav);
         rows.push_back(BtnRow(1, msgId == sc.msg ? Btn("⬅️ Назад", scpFdData(from.id, "back"))
                                                  : Btn("🗑 Видалити повідомлення", scpFdData(from.id, "del"))));
         tgAnswerCb(token, cbId, "");

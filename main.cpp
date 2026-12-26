@@ -5779,8 +5779,9 @@ struct ScpPlayer {
     long long id; int num; std::string name;
     int role, day, step, hp, mind, key, open, shield, evOff, endings;   // open — чи чекає сцена на вибір
     std::string lastDate, clues;                                // clues — номери зачіпок через кому
+    int brave, self, moves;      // стиль гри: ризиковані вибори, «берегти себе», усього виборів
     ScpPlayer() : id(0), num(0), role(-1), day(0), step(0), hp(0), mind(0), key(0),
-                  open(0), shield(0), evOff(0), endings(0) {}
+                  open(0), shield(0), evOff(0), endings(0), brave(0), self(0), moves(0) {}
 };
 
 static std::string scpPath(const std::string& dir, long long chatId) {
@@ -5792,7 +5793,7 @@ static std::vector<ScpPlayer> scpLoad(const std::string& path) {
     std::ifstream f(path.c_str());
     std::string line;
     while (std::getline(f, line)) {
-        std::vector<std::string> p = splitBar(trim(line), 15);
+        std::vector<std::string> p = splitBar(trim(line), 18);
         if (p.size() < 15) continue;
         ScpPlayer s;
         s.id = std::strtoll(p[0].c_str(), nullptr, 10);
@@ -5802,6 +5803,7 @@ static std::vector<ScpPlayer> scpLoad(const std::string& path) {
         s.lastDate = p[12];
         s.name = p[13];
         s.clues = p[14];
+        if (p.size() >= 18) { s.brave = atoi(p[15].c_str()); s.self = atoi(p[16].c_str()); s.moves = atoi(p[17].c_str()); }
         if (s.role >= SCP_ROLES || s.day < 0 || s.day > SCP_DAYS || s.step < 0 || s.step > 2 ||
             s.evOff < 0 || (s.open && s.day < 1)) { s.role = -1; s.open = 0; s.evOff = 0; }
         v.push_back(s);
@@ -5815,7 +5817,8 @@ static void scpSave(const std::string& path, const std::vector<ScpPlayer>& v) {
         const ScpPlayer& s = v[i];
         f << s.id << '|' << s.num << '|' << s.role << '|' << s.day << '|' << s.step << '|'
           << s.hp << '|' << s.mind << '|' << s.key << '|' << s.open << '|' << s.shield << '|'
-          << s.evOff << '|' << s.endings << '|' << s.lastDate << '|' << s.name << '|' << s.clues << '\n';
+          << s.evOff << '|' << s.endings << '|' << s.lastDate << '|' << s.name << '|' << s.clues << '|'
+          << s.brave << '|' << s.self << '|' << s.moves << '\n';
     }
 }
 
@@ -6325,6 +6328,32 @@ static std::string scpSceneText(const ScpPlayer& s) {
     return t + "\n\n" + scpStats(s);
 }
 
+// ---------- Які фінали відкриті: залежить від виборів за дні 1–9 ----------
+// k: 0 перемога, 1 втеча, 2 забуття (відкрите завжди), 3 жертва, 4 темний фінал
+static const int SCP_ALL_MOVES = 27;                 // 9 днів по 3 вибори
+static const int SCP_NEED_SELF_ESCAPE = 5, SCP_NEED_BRAVE = 8, SCP_NEED_SELF_DARK = 10;
+
+// nullptr — фінал доступний, інакше пояснення, чому замкнений
+static const char* scpFinalLock(const ScpPlayer& s, int k) {
+    if (k == 0) return s.key >= SCP_KEY_NEED ? nullptr : "Замало доказів для перемоги. Обери інший шлях.";
+    if (s.moves < SCP_ALL_MOVES) return nullptr;     // гру почато до оновлення — не караємо
+    if (k == 1 && s.self < SCP_NEED_SELF_ESCAPE) return "Щоб утекти, треба було частіше берегти сили.";
+    if (k == 3 && s.brave < SCP_NEED_BRAVE) return "Жертва під силу лише тому, хто часто ризикував.";
+    if (k == 4 && s.self < SCP_NEED_SELF_DARK) return "Темний шлях відкривається тим, хто зазвичай дбав про себе.";
+    return nullptr;
+}
+
+// Післямова: як гравець поводився найчастіше
+static std::string scpEpilogue(const ScpPlayer& s) {
+    if (s.moves < SCP_ALL_MOVES) return "";
+    const int careful = s.moves - s.brave - s.self;
+    if (s.brave >= careful && s.brave >= s.self)
+        return "🔥 Твій шлях: ризик. Про твої відчайдушні вчинки в Зоні ще довго шепочуться.";
+    if (careful >= s.self)
+        return "🔎 Твій шлях: обачність. Кожен крок був продуманий, і зібране тобою вже не заперечити.";
+    return "🛡 Твій шлях: самозбереження. Багато таємниць так і лишилося за зачиненими дверима.";
+}
+
 static std::string scpBtn(const ScpPlayer& s, const std::string& act) {
     return "fd|" + std::to_string(s.id) + "|" + std::to_string(s.day) + "|" + std::to_string(s.step) + "|" + act;
 }
@@ -6390,11 +6419,12 @@ static void scpSendScene(const std::string& token, const std::string& dataDir, l
     }
     const ScpScene& sc = scpScene(s);
     std::vector<BtnRow> rows;
-    for (int k = 0; k < 3; ++k)
-        rows.push_back(BtnRow(1, Btn(sc.o[k].label, scpBtn(s, std::to_string(k)))));
-    if (s.day == SCP_DAYS)                          // фінал: ще два варіанти
-        for (int k = 3; k < 5; ++k)
-            rows.push_back(BtnRow(1, Btn(SCP_EXTRA_FINAL[s.role][k - 3].label, scpBtn(s, std::to_string(k)))));
+    const bool finalDay = s.day == SCP_DAYS;
+    for (int k = 0; k < (finalDay ? 5 : 3); ++k) {
+        std::string label = k < 3 ? sc.o[k].label : SCP_EXTRA_FINAL[s.role][k - 3].label;
+        if (finalDay && scpFinalLock(s, k)) label = "🔒 " + label;
+        rows.push_back(BtnRow(1, Btn(label, scpBtn(s, std::to_string(k)))));
+    }
     scpSave(scpPath(dataDir, chatId), v);
     scpShow(token, dataDir, chatId, s.id, msgId, bonus + scpSceneText(s), scpKb(rows, s.id, false));
 }
@@ -6570,10 +6600,12 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
         s.hp = SCP_ROLE_STAT[s.role][0];
         s.mind = SCP_ROLE_STAT[s.role][1];
         s.key = 0;
+        s.brave = s.self = s.moves = 0;
         scpSave(path, v);
         scpShow(token, dataDir, chatId, s.id, msgId,
                  std::string(SCP_LINE) + "\n🚪 За дверима твоя роль:\n\n" + SCP_ROLE_NAME[s.role] + "\n" + SCP_LINE +
                  "\n\n" + SCP_ROLE_INTRO[s.role] + "\n\n" + scpStats(s) +
+                 "\n\n🧭 Які фінали відкриються, залежить від твоїх виборів усі дев'ять днів." +
                  "\n\n(SCP: scp-wiki.wikidot.com, CC BY-SA 3.0)",
                  scpNextKb(s, "▶️ Почати перший день"));
         return;
@@ -6587,8 +6619,8 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
     if (act.size() != 1 || act[0] < '0' || act[0] > (finale ? '4' : '2')) { tgAnswerCb(token, cbId, ""); return; }
     const int k = act[0] - '0';
     const ScpOpt& o = k < 3 ? scpScene(s).o[k] : SCP_EXTRA_FINAL[s.role][k - 3];
-    if (finale && k == 0 && s.key < SCP_KEY_NEED) {      // бракує доказів — обери інше
-        tgAnswerCb(token, cbId, "Замало доказів для перемоги. Обери інший шлях."); return;
+    if (finale && scpFinalLock(s, k)) {                  // фінал замкнений — обери інший
+        tgAnswerCb(token, cbId, scpFinalLock(s, k)); return;
     }
     tgAnswerCb(token, cbId, "");
 
@@ -6602,6 +6634,11 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
                "День " + std::to_string(s.day) + (finale ? std::string(", фінал") :
                std::string(s.step == 0 ? ", ранок" : (s.step == 1 ? ", день" : ", вечір"))) +
                " · " + scpScene(s).title + "  ➡️ " + o.label + (bad ? "  ⚠️ " : "  — ") + (bad ? o.bad : o.text));
+    if (!finale) {                       // стиль гри впливає на фінали
+        ++s.moves;
+        if (o.bad) ++s.brave;            // ризикнув (навіть якщо пощастило)
+        else if (o.key == 0) ++s.self;   // поберіг себе
+    }
     int fresh = -1;
     if (dkey > 0 && o.clue) {
         fresh = scpClueId(s, k);
@@ -6647,6 +6684,7 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
         return;
     }
     s.endings |= 1 << e;
+    if (finale && !scpEpilogue(s).empty()) res += "\n\n" + scpEpilogue(s);
     res += std::string("\n\n") + SCP_LINE + "\n" + SCP_END_TEXT[e] + "\n" + SCP_ROLE_NAME[s.role] +
            " · " + (finale ? std::string("усі десять днів пройдено") : "історія обірвалась на дні " + std::to_string(s.day)) +
            "\n" + SCP_LINE + "\n\n" + scpClueList(s, fresh) + "\n\nЗавтра напиши «фонд»: на тебе чекають нові двері.";

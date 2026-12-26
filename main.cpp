@@ -6178,16 +6178,26 @@ static void scpHistClear(const std::string& dir, long long chatId, long long pla
 }
 
 // page < 0 — остання сторінка. pages — скільки сторінок усього.
+static const char* const SCP_LINE = "━━━━━━━━━━━━━━";
+
+
 static std::string scpHistText(const std::string& dir, long long chatId, long long playerId, int& page, int& pages) {
     std::vector<std::string> v;
     std::ifstream f(scpPlayerFile(dir, "scp4hist_", chatId, playerId).c_str());
     std::string line;
     while (std::getline(f, line))
         if (!trim(line).empty()) v.push_back(trim(line));
+    // шапка: хто я, сила й мета
+    std::string who;
+    const std::vector<ScpPlayer> players = scpLoad(scpPath(dir, chatId));
+    for (size_t i = 0; i < players.size(); ++i)
+        if (players[i].id == playerId && players[i].role >= 0 && players[i].role < SCP_ROLES)
+            who = std::string("Ти — ") + SCP_ROLE_NAME[players[i].role] + "\n" + SCP_ROLE_INTRO[players[i].role] +
+                  "\n" + SCP_LINE + "\n";
     pages = v.empty() ? 1 : (int)((v.size() + SCP_HIST_PAGE - 1) / SCP_HIST_PAGE);
     if (page < 0 || page >= pages) page = pages - 1;
-    if (v.empty()) return "📜 Історія поки порожня. Зроби перший вибір.";
-    std::string t = "📜 Твоя історія (" + std::to_string(page + 1) + "/" + std::to_string(pages) + ")";
+    if (v.empty()) return who + "📜 Історія поки порожня. Зроби перший вибір.";
+    std::string t = who + "📜 Твоя історія (" + std::to_string(page + 1) + "/" + std::to_string(pages) + ")";
     for (size_t i = (size_t)page * SCP_HIST_PAGE; i < v.size() && i < (size_t)(page + 1) * SCP_HIST_PAGE; ++i)
         t += "\n\n" + v[i];
     return utf8Cut(t, 7500);
@@ -6242,8 +6252,6 @@ static void scpShow(const std::string& token, const std::string& dir, long long 
 }
 
 // ---------- Оформлення ----------
-static const char* const SCP_LINE = "━━━━━━━━━━━━━━";
-
 static std::string scpRepeat(const char* s, int n) {
     std::string r;
     for (int i = 0; i < n; ++i) r += s;

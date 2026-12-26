@@ -4307,7 +4307,7 @@ static void spyForward(const std::string& token, const std::string& chunk, size_
 }
 
 // ======================= Гра «Фонд» (команда «фонд» / «сцп») =======================
-// Один хід на день. Роль випадкова, гра триває 5–10 днів, 40% шанс бафу щодня.
+// Три дії на день. Роль випадкова, гра триває 5–10 днів, 40% шанс бафу щодня.
 // Прогрес: scp_<chat>.txt у DATA_DIR. Картинки фіналів: папка scp_img поруч з ботом.
 struct ScpOpt {
     const char* label;
@@ -4316,7 +4316,9 @@ struct ScpOpt {
 };
 struct ScpScene { const char* text; ScpOpt o[3]; };
 static const int SCP_ROLES = 6, SCP_SCENES = 10;
-static const int SCP_MIN_DAYS = 5, SCP_MAX_DAYS = 10, SCP_GOAL = 9, SCP_MAX_STAT = 6, SCP_BUFF_CHANCE = 40;
+static const int SCP_MIN_DAYS = 5, SCP_MAX_DAYS = 10, SCP_BUFF_CHANCE = 40;
+static const int SCP_PER_DAY = 3;                  // дій на день
+static const int SCP_GOAL = 25, SCP_START = 6, SCP_MAX_STAT = 10;
 
 static const char* const SCP_ROLE_NAME[SCP_ROLES] = {
     "🟧 Клас D", "🥼 Науковець", "🪖 Боєць МОГ", "👁 SCP-аномалія", "🧹 Прибиральник", "🕶 Польовий агент" };
@@ -4577,6 +4579,95 @@ static const ScpScene SCP_STORY[SCP_ROLES][SCP_SCENES] = {
    {"🔥 Забути про чеки", "Мінус гроші, плюс нерви.", 0,1,0,0, nullptr,0,0,0}}} }
 };
 
+// Спільні події для всіх ролей (разом із 10 власними — 30 на гру, без повторів)
+static const int SCP_COMMON_N = 20;
+static const ScpScene SCP_COMMON[SCP_COMMON_N] = {
+ {"Гучномовець раптом читає чиїсь особисті думки. Здається, наступні твої.",
+  {{"🎵 Думати про пісню", "Уся Зона тепер наспівує. Тебе не викрили.", 0,1,0,1, nullptr,0,0,0},
+   {"🔨 Заткнути гучномовець", "Тиша. Тобі аплодують.", 0,1,1,2, "Тебе вдарило струмом.", -2,0,0},
+   {"😐 Нічого не думати", "Вийшло підозріло добре.", 0,-1,0,1, nullptr,0,0,0}}},
+ {"У коридорі стоять двері, яких учора не було.",
+  {{"📝 Повідомити", "Двері опечатали, тебе похвалили.", 0,0,1,1, nullptr,0,0,0},
+   {"🚪 Відчинити", "За ними тихий сад. Ти відпочив.", 1,2,0,2, "За ними такий самий коридор. Сто разів.", -1,-2,0},
+   {"🚶 Пройти повз", "Двері ображено зникли.", 0,0,0,0, nullptr,0,0,0}}},
+ {"Під подушкою записка твоїм почерком: «Не довіряй четвергу».",
+  {{"🔥 Спалити", "Менше знаєш, краще спиш.", 0,1,0,1, nullptr,0,0,0},
+   {"🔍 Розслідувати", "Ти знайшов змову з печивом і викрив її.", 0,0,2,2, "Ти не спав і дивився на календар.", 0,-3,0},
+   {"📨 Віддати охороні", "Записку вивчають. Тебе теж.", 0,-1,1,1, nullptr,0,0,0}}},
+ {"Зоною гуляє слух: буде комісія з Центру.",
+  {{"🧼 Привести себе до ладу", "Комісія задоволена.", 0,0,1,1, nullptr,0,0,0},
+   {"🗣 Поскаржитись комісії", "Тебе почули. Умови кращі.", 1,1,0,2, "Комісія поїхала, а керівництво лишилось.", -1,-1,-2},
+   {"🙈 Не попадатись на очі", "Тебе ніхто не бачив.", 0,0,-1,0, nullptr,0,0,0}}},
+ {"Торговий автомат пропонує обмін: спогад за шоколадку.",
+  {{"🍫 Віддати спогад про понеділок", "Шоколадка чудова, понеділка не шкода.", 1,1,0,1, nullptr,0,0,0},
+   {"🎰 Віддати великий спогад", "Випала ціла коробка!", 2,1,0,2, "Ти забув щось важливе.", 0,-3,0},
+   {"👊 Стукнути автомат", "Нічого не випало, але легше.", -1,1,0,0, nullptr,0,0,0}}},
+ {"Двоє співробітників сваряться й просять тебе розсудити.",
+  {{"⚖️ Чесно розсудити", "Обидва невдоволені, отже справедливо.", 0,0,1,1, nullptr,0,0,0},
+   {"🤝 Помирити", "Вони тепер твої друзі.", 0,2,1,1, "Б'ють уже тебе.", -2,0,0},
+   {"🏃 Втекти", "Мудрість є мудрість.", 0,1,-1,0, nullptr,0,0,0}}},
+ {"Тривожна кнопка під рукою, а в кутку щось шарудить.",
+  {{"🔴 Натиснути", "Це був пацюк. Але реакцію оцінили.", 0,0,1,1, nullptr,0,0,0},
+   {"👞 Перевірити самому", "Знайшов чиюсь загублену перепустку.", 0,0,1,2, "Це був не пацюк.", -3,-1,0},
+   {"🎧 Не звертати уваги", "Пошаруділо й перестало.", 0,-1,0,1, nullptr,0,0,0}}},
+ {"Оголосили вечірку Фонду. Дрес-код: «без аномалій».",
+  {{"🎉 Піти", "Ти танцював і забув, де працюєш.", 0,2,0,0, nullptr,0,0,0},
+   {"🎤 Караоке", "Зірка вечора!", 0,2,1,1, "Твій спів записали як інцидент.", 0,-1,-2},
+   {"🛌 Виспатись", "Найкраща вечірка.", 2,1,0,1, nullptr,0,0,0}}},
+ {"Медогляд. Лікар питає, чи сняться тобі очі в стінах.",
+  {{"🙅 Сказати «ні»", "Штамп «здоровий».", 0,0,1,1, nullptr,0,0,0},
+   {"👁 Сказати правду", "Лікування допомогло.", 1,2,0,1, "Тиждень під наглядом.", 0,-1,-2},
+   {"❓ Спитати: «А вам?»", "Лікар довго плаче, а ти тікаєш.", 0,-1,0,1, nullptr,0,0,0}}},
+ {"Годинники в Зоні пішли назад.",
+  {{"⏳ Перечекати", "Усе стало на місця.", 0,-1,0,1, nullptr,0,0,0},
+   {"🍲 Пообідати вдруге", "Два обіди, і ніхто не помітив.", 2,1,0,1, "Обід теж пішов назад.", -2,-1,0},
+   {"🔧 Полагодити головний годинник", "Ти врятував графік.", 0,0,2,2, nullptr,0,0,0}}},
+ {"Тобі пропонують чергувати замість захворілого.",
+  {{"✅ Погодитись", "Тебе помітили.", -1,0,2,2, nullptr,0,0,0},
+   {"❌ Відмовитись", "Зате відпочив.", 1,1,-1,0, nullptr,0,0,0},
+   {"💤 Погодитись і спати", "Ніхто не помітив.", 1,0,1,1, "Помітили всі.", 0,0,-3}}},
+ {"Зі стелі капає щось фіолетове.",
+  {{"🪣 Підставити відро", "Просто й надійно.", 0,0,1,1, nullptr,0,0,0},
+   {"👅 Скуштувати", "Виноградне! Сили повернулись.", 2,1,0,1, "Не виноградне.", -3,-1,0},
+   {"☂️ Обійти з парасолею", "Ти сухий і стильний.", 0,1,0,1, nullptr,0,0,0}}},
+ {"Хтось залишив на столі коробку пончиків без підпису.",
+  {{"🍩 Взяти один", "Смачно.", 1,1,0,0, nullptr,0,0,0},
+   {"📦 Забрати всі", "Пригостив зміну, тебе люблять.", 1,2,1,1, "Це були пончики директора.", 0,0,-3},
+   {"🧪 Здати на аналіз", "Виявили жучок. Молодець.", 0,-1,2,1, nullptr,0,0,0}}},
+ {"Світло мигає азбукою Морзе: «ДОПОМОЖИ».",
+  {{"📞 Покликати техніка", "Замінив лампу, в журналі порядок.", 0,0,1,1, nullptr,0,0,0},
+   {"💡 Помигати у відповідь", "Подякували й підказали безпечний шлях.", 1,1,0,2, "Тепер мигає лише для тебе, і вночі.", 0,-3,0},
+   {"😎 Одягнути темні окуляри", "Немає морзянки, немає проблем.", 0,0,0,0, nullptr,0,0,0}}},
+ {"Тобі сниться, що ти вже прожив цей день.",
+  {{"📓 Записати сон", "Корисні нотатки.", 0,1,0,1, nullptr,0,0,0},
+   {"🔮 Діяти, як уві сні", "Уникнув біди й усіх здивував.", 1,0,2,2, "Сон був чужий.", -2,-1,0},
+   {"🙃 Зробити все навпаки", "Доля розгубилась.", 0,1,-1,1, nullptr,0,0,0}}},
+ {"Маленький невідомий звірок дивиться на тебе великими очима.",
+  {{"🥪 Погодувати", "Муркоче. На душі тепло.", 0,2,0,1, "Покликав родичів. Усі голодні.", -1,-1,0},
+   {"📡 Повідомити", "Звірка обережно забрали.", 0,0,2,1, nullptr,0,0,0},
+   {"🫳 Сховати в кишені", "Тепер у тебе талісман.", 1,1,-1,1, nullptr,0,0,0}}},
+ {"Оголошення: «Здайте всі особисті речі на перевірку».",
+  {{"📤 Здати все", "Повернули майже все.", 0,-1,1,1, nullptr,0,0,0},
+   {"🧦 Щось приховати", "Твоя річ з тобою, і на душі добре.", 0,2,0,1, "Знайшли.", 0,-1,-2},
+   {"📋 Вимагати опис", "Навіть бюрократи тебе поважають.", 0,0,1,1, nullptr,0,0,0}}},
+ {"Пожежна сигналізація. Дим пахне попкорном.",
+  {{"🚪 Евакуюватись", "За інструкцією.", 0,0,1,1, nullptr,0,0,0},
+   {"🧯 Гасити самому", "Ти герой коридору.", 0,0,2,2, "Попкорн чинив опір.", -2,0,0},
+   {"🍿 Піти на запах", "Наївся й повеселів.", 1,2,-1,1, nullptr,0,0,0}}},
+ {"Дзвонить внутрішній телефон: «Ти виграв відпустку».",
+  {{"📴 Покласти трубку", "Правильно, це була пастка.", 0,-1,1,1, nullptr,0,0,0},
+   {"🏖 Забрати приз", "Година на даху під сонцем.", 2,2,0,1, "«Відпусткою» виявився підвал.", -2,-2,0},
+   {"🕵️ Простежити дзвінок", "Знайшов жартівника.", 0,1,1,1, nullptr,0,0,0}}},
+ {"Просять заповнити анкету «Чи щасливі ви у Фонді?».",
+  {{"😁 «Дуже»", "Тебе ставлять за приклад.", 0,-1,1,1, nullptr,0,0,0},
+   {"✍️ Написати правду", "Дали вихідний.", 1,2,0,1, "Анкета була не анонімна.", 0,0,-3},
+   {"🎨 Намалювати кота", "HR не знає, що з цим робити.", 0,1,0,1, nullptr,0,0,0}}}
+};
+
+static const ScpScene& scpScene(int role, int k) {
+    return k < SCP_SCENES ? SCP_STORY[role][k] : SCP_COMMON[k - SCP_SCENES];
+}
+
 // 0 загинув, 1 став аномалією / втратив розум, 2 підвищення, 3 втеча, 4 звичайний фінал
 static const char* const SCP_END_PIC[5] = { "death", "madness", "promo", "escape", "normal" };
 static const char* const SCP_END_TITLE[5] = { "💀 ЗАГИБЕЛЬ", "🌀 БОЖЕВІЛЛЯ", "👑 ПІДВИЩЕННЯ", "🏃 ВТЕЧА", "☕ ЩЕ ОДНА ЗМІНА" };
@@ -4616,9 +4707,9 @@ static const char* const SCP_END_TEXT[SCP_ROLES][5] = {
 struct ScpPlayer {
     long long id; int num; std::string name;
     int role, day, progress, hp, mind, trust, scene, shield, buff, seen;   // seen — біти побачених сцен
-    std::string lastDate; int endings;                                     // endings — біти зібраних фіналів
-    ScpPlayer() : id(0), num(0), role(-1), day(0), progress(0), hp(3), mind(3), trust(3),
-                  scene(-1), shield(0), buff(-1), seen(0), endings(0) {}
+    std::string lastDate; int endings, step;                               // step — дій зроблено сьогодні
+    ScpPlayer() : id(0), num(0), role(-1), day(0), progress(0), hp(SCP_START), mind(SCP_START), trust(SCP_START),
+                  scene(-1), shield(0), buff(-1), seen(0), endings(0), step(0) {}
 };
 
 static std::string scpPath(const std::string& dir, long long chatId) {
@@ -4630,7 +4721,7 @@ static std::vector<ScpPlayer> scpLoad(const std::string& path) {
     std::ifstream f(path.c_str());
     std::string line;
     while (std::getline(f, line)) {
-        std::vector<std::string> p = splitBar(trim(line), 15);
+        std::vector<std::string> p = splitBar(trim(line), 16);
         if (p.size() < 15) continue;
         ScpPlayer s;
         s.id = std::strtoll(p[0].c_str(), nullptr, 10);
@@ -4639,7 +4730,8 @@ static std::vector<ScpPlayer> scpLoad(const std::string& path) {
         s.trust = atoi(p[7].c_str());    s.scene = atoi(p[8].c_str());  s.shield = atoi(p[9].c_str());
         s.buff = atoi(p[10].c_str());    s.seen = atoi(p[11].c_str());  s.lastDate = p[12];
         s.endings = atoi(p[13].c_str()); s.name = p[14];
-        if (s.role >= SCP_ROLES || s.scene >= SCP_SCENES) { s.role = -1; s.scene = -1; }
+        s.step = p.size() > 15 ? atoi(p[15].c_str()) : 0;
+        if (s.role >= SCP_ROLES || s.scene >= SCP_SCENES + SCP_COMMON_N) { s.role = -1; s.scene = -1; }
         v.push_back(s);
     }
     return v;
@@ -4651,7 +4743,7 @@ static void scpSave(const std::string& path, const std::vector<ScpPlayer>& v) {
         const ScpPlayer& s = v[i];
         f << s.id << '|' << s.num << '|' << s.role << '|' << s.day << '|' << s.progress << '|' << s.hp << '|'
           << s.mind << '|' << s.trust << '|' << s.scene << '|' << s.shield << '|' << s.buff << '|' << s.seen << '|'
-          << s.lastDate << '|' << s.endings << '|' << s.name << '\n';
+          << s.lastDate << '|' << s.endings << '|' << s.name << '|' << s.step << '\n';
     }
 }
 
@@ -4671,11 +4763,45 @@ static std::string scpBuffLine(int buff) {
 }
 
 static std::string scpSceneText(const ScpPlayer& s) {
-    std::string t = scpWho(s) + "\n" + SCP_ROLE_NAME[s.role] + " · день " + std::to_string(s.day) + "\n\n";
-    if (s.day == 1) t += std::string(SCP_ROLE_INTRO[s.role]) + "\n\n";
-    t += scpBuffLine(s.buff);
-    t += SCP_STORY[s.role][s.scene].text;
+    static const char* const PART[SCP_PER_DAY] = { "🌅 Ранок", "🏢 День", "🌙 Вечір" };
+    const int step = s.step >= 0 && s.step < SCP_PER_DAY ? s.step : 0;
+    std::string t = scpWho(s) + "\n" + SCP_ROLE_NAME[s.role] + " · день " + std::to_string(s.day) + " · " +
+                    PART[step] + " (" + std::to_string(step + 1) + "/" + std::to_string(SCP_PER_DAY) + ")\n\n";
+    if (s.day == 1 && step == 0) t += std::string(SCP_ROLE_INTRO[s.role]) + "\n\n";
+    if (step == 0) t += scpBuffLine(s.buff);
+    t += scpScene(s.role, s.scene).text;
     return t + "\n\n" + scpStats(s);
+}
+
+// Готує наступну подію (якщо її ще нема) та надсилає її з кнопками
+static void scpSendScene(const std::string& token, long long chatId, const std::string& path,
+                         std::vector<ScpPlayer>& v, size_t i) {
+    ScpPlayer& s = v[i];
+    if (s.scene < 0) {
+        std::vector<int> free;
+        for (int k = 0; k < SCP_SCENES + SCP_COMMON_N; ++k)
+            if (!((s.seen >> k) & 1)) free.push_back(k);
+        s.scene = free.empty() ? randInt(0, SCP_SCENES + SCP_COMMON_N - 1) : free[randInt(0, (int)free.size() - 1)];
+        s.seen |= 1 << s.scene;
+        if (s.step == 0) {             // новий день + можливий баф
+            ++s.day;
+            s.buff = -1;
+            if (randInt(1, 100) <= SCP_BUFF_CHANCE) {
+                s.buff = randInt(0, 3);
+                if (s.buff == 0) s.hp = scpClamp(s.hp + 1);
+                else if (s.buff == 1) s.mind = scpClamp(s.mind + 1);
+                else if (s.buff == 2) s.trust = scpClamp(s.trust + 1);
+                else s.shield = 1;
+            }
+        }
+    }
+    std::vector<BtnRow> rows;
+    for (int k = 0; k < 3; ++k)
+        rows.push_back(BtnRow(1, Btn(scpScene(s.role, s.scene).o[k].label,
+                       "fd|" + std::to_string(s.id) + "|" + std::to_string(s.day) + "|" + std::to_string(s.scene) +
+                       "|" + std::to_string(k))));
+    scpSave(path, v);
+    tgSendKb(token, chatId, scpSceneText(s), kbJson(rows));
 }
 
 static void handleScpCommand(const std::string& token, const std::string& dataDir, long long chatId,
@@ -4709,38 +4835,17 @@ static void handleScpCommand(const std::string& token, const std::string& dataDi
     s.name = cleanField(m.name.empty() ? m.username : m.name);
 
     if (s.lastDate == dateStr(0)) {
-        sendMessage(token, chatId, scpWho(s) + "\n⏳ Сьогодні твій хід уже зроблено. Приходь завтра.");
+        sendMessage(token, chatId, scpWho(s) + "\n⏳ На сьогодні все. Продовження завтра.");
         scpSave(path, v);
         return;
     }
     if (s.role < 0) {                  // нова гра
         s.role = randInt(0, SCP_ROLES - 1);
-        s.day = 0; s.progress = 0; s.hp = s.mind = s.trust = 3;
+        s.day = 0; s.step = 0; s.progress = 0; s.hp = s.mind = s.trust = SCP_START;
         s.scene = -1; s.shield = 0; s.seen = 0;
     }
-    if (s.scene < 0) {                 // новий день: сцена без повторів + можливий баф
-        std::vector<int> free;
-        for (int k = 0; k < SCP_SCENES; ++k)
-            if (!((s.seen >> k) & 1)) free.push_back(k);
-        s.scene = free.empty() ? randInt(0, SCP_SCENES - 1) : free[randInt(0, (int)free.size() - 1)];
-        s.seen |= 1 << s.scene;
-        ++s.day;
-        s.buff = -1;
-        if (randInt(1, 100) <= SCP_BUFF_CHANCE) {
-            s.buff = randInt(0, 3);
-            if (s.buff == 0) s.hp = scpClamp(s.hp + 1);
-            else if (s.buff == 1) s.mind = scpClamp(s.mind + 1);
-            else if (s.buff == 2) s.trust = scpClamp(s.trust + 1);
-            else s.shield = 1;
-        }
-    }
-    std::vector<BtnRow> rows;
-    for (int k = 0; k < 3; ++k)
-        rows.push_back(BtnRow(1, Btn(SCP_STORY[s.role][s.scene].o[k].label,
-                       "fd|" + std::to_string(s.id) + "|" + std::to_string(s.day) + "|" + std::to_string(s.scene) +
-                       "|" + std::to_string(k))));
-    scpSave(path, v);
-    tgSendKb(token, chatId, scpSceneText(s), kbJson(rows));
+    if (s.lastDate != dateStr(0) && s.scene < 0 && s.step >= SCP_PER_DAY) s.step = 0;
+    scpSendScene(token, chatId, path, v, i);
 }
 
 static void handleScpCallback(const std::string& token, const std::string& dataDir,
@@ -4778,7 +4883,7 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
     tgAnswerCb(token, cbId, "");
 
     ScpPlayer& s = v[i];
-    const ScpOpt& o = SCP_STORY[s.role][s.scene].o[k];
+    const ScpOpt& o = scpScene(s.role, s.scene).o[k];
     const bool bad = o.alt != nullptr && randInt(0, 1) == 1;
     std::string result = bad ? o.alt : o.text;
     int dhp = bad ? o.ahp : o.hp;
@@ -4792,18 +4897,28 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
         if (s.hp < 1) s.hp = 1;
         if (s.mind < 1) s.mind = 1;
     }
-    s.lastDate = dateStr(0);
     s.scene = -1;
+    ++s.step;
 
     const bool over = s.day >= SCP_MIN_DAYS &&
                       (s.hp <= 0 || s.mind <= 0 || s.progress >= SCP_GOAL || s.day >= SCP_MAX_DAYS);
-    tgEditKb(token, chatId, msgId,
-             before.substr(0, before.rfind("\n\n")) + "\n\n➡️ " + o.label + "\n" + result + "\n\n" + scpStats(s) +
-             (over ? "" : "\n⏳ Продовження завтра."), kbJson(std::vector<BtnRow>()));
+    const bool dayDone = s.step >= SCP_PER_DAY;
 
-    if (!over) { scpSave(path, v); return; }
+    // старе повідомлення: прибираємо кнопки й показуємо вибір; результат — окремим повідомленням
+    tgEditKb(token, chatId, msgId, before.substr(0, before.rfind("\n\n")) + "\n\n➡️ " + o.label,
+             kbJson(std::vector<BtnRow>()));
+    sendMessage(token, chatId, scpWho(s) + "\n➡️ " + o.label + "\n\n" + result + "\n\n" + scpStats(s) +
+                               (dayDone && !over ? "\n\n⏳ Продовження завтра." : ""));
 
-    const int e = s.hp <= 0 ? 0 : s.mind <= 0 ? 1 : s.trust >= 5 ? 2 : s.trust <= 2 ? 3 : 4;
+    if (!over) {
+        if (dayDone) { s.lastDate = dateStr(0); s.step = 0; scpSave(path, v); }
+        else scpSendScene(token, chatId, path, v, i);
+        return;
+    }
+    s.lastDate = dateStr(0);
+    s.step = 0;
+
+    const int e = s.hp <= 0 ? 0 : s.mind <= 0 ? 1 : s.trust >= 10 ? 2 : s.trust <= 5 ? 3 : 4;
     s.endings |= 1 << e;
     const std::string cap = scpWho(s) + "\n" + SCP_ROLE_NAME[s.role] + " · фінал на " + std::to_string(s.day) +
                             "-й день\n\n" + SCP_END_TITLE[e] + "\n" + SCP_END_TEXT[s.role][e] +
@@ -6135,7 +6250,7 @@ int main() {
                     "🔔 13. Група / Group — (лише в пп з ботом) обери обленерго й групу: бот запам'ятає і сам напише, коли графік зміниться та за 10 хв до відключення; «група стоп» / «group stop» — вимкнути;\n"
                     "🌐 14. Переклад / Translate — зроби reply на повідомлення і напиши «Переклад» або «Translate»: обери мову кнопкою (Ukrainian, English, Polish, French або «Інша мова» — напишеш будь-яку);\n"
                     "ℹ️ 15. Старт / Start / Help — показати цей список команд;\n"
-                    "🗂 16. Фонд / SCP — гра: один вибір на день; «фонд гравці» — список.");
+                    "🗂 16. Фонд / SCP — гра: 3 дії на день; «фонд гравці» — список.");
             }
             else if (w0 == "переклад" || w0 == "переклади" || w0 == "перекласти" || w0 == "translate") {
                 // reply на повідомлення + «Переклад»; або «переклад <текст>»

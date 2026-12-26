@@ -6601,8 +6601,7 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
         scpShow(token, dataDir, chatId, s.id, msgId,
                  std::string(SCP_LINE) + "\n🚪 За дверима твоя роль:\n\n" + SCP_ROLE_NAME[s.role] + "\n" + SCP_LINE +
                  "\n\n" + SCP_ROLE_INTRO[s.role] + "\n\n" + scpStats(s) +
-                 "\n\n🧭 Фінал ти не обираєш: його визначать твої дії за дев'ять днів." +
-                 "\n\n(SCP: scp-wiki.wikidot.com, CC BY-SA 3.0)",
+                 "\n\n🧭 Фінал ти не обираєш: його визначать твої дії за дев'ять днів." ,
                  scpNextKb(s, "▶️ Почати перший день"));
         return;
     }

@@ -4848,6 +4848,32 @@ static void handleScpCommand(const std::string& token, const std::string& dataDi
     scpSendScene(token, chatId, path, v, i);
 }
 
+// «скидання @нік» (лише власник): гра людини в цьому чаті починається з нуля, номер гравця лишається
+static void handleScpReset(const std::string& token, const std::string& dataDir, long long chatId,
+                           const Member& owner, const std::vector<std::string>& low) {
+    if (low.size() < 2) { sendMessage(token, chatId, "✍️ Напиши так: скидання @нік"); return; }
+    const std::string& target = low[1];
+    long long id = 0;
+    if (target == "себе" || target == "собі" || target == "me") id = owner.id;
+    else {
+        const std::vector<Member> members = loadMembers(dataPath(dataDir, "members_" + std::to_string(chatId) + ".txt"));
+        const Member* f = findMember(members, target);
+        if (f) id = f->id;
+    }
+    const std::string path = scpPath(dataDir, chatId);
+    std::vector<ScpPlayer> v = scpLoad(path);
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i].id != id) continue;
+        ScpPlayer fresh;
+        fresh.id = v[i].id; fresh.num = v[i].num; fresh.name = v[i].name;
+        v[i] = fresh;
+        scpSave(path, v);
+        sendMessage(token, chatId, "♻️ " + scpWho(fresh) + ": гру скинуто. Напиши «фонд», щоб почати заново.");
+        return;
+    }
+    sendMessage(token, chatId, "⚠️ Не знайшов такого гравця в цьому чаті.");
+}
+
 static void handleScpCallback(const std::string& token, const std::string& dataDir,
                               const std::set<long long>& allowed, const std::string& chunk, size_t cbPos) {
     const std::string idPat = "\"callback_query\":{\"id\":\"";
@@ -4875,6 +4901,18 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
     std::vector<ScpPlayer> v = scpLoad(path);
     size_t i = 0;
     while (i < v.size() && v[i].id != from.id) ++i;
+    if (p[4] == "next") {              // кнопка «Далі»
+        if (i == v.size() || v[i].role < 0 || v[i].scene >= 0 || v[i].day != atoi(p[2].c_str()) ||
+            v[i].step != atoi(p[3].c_str()) || v[i].lastDate == dateStr(0)) {
+            tgAnswerCb(token, cbId, "Цей хід уже неактуальний."); return;
+        }
+        tgAnswerCb(token, cbId, "");
+        const size_t tp = chunk.find("\"text\":\"", cbPos);      // прибираємо кнопку, текст лишаємо
+        if (tp != std::string::npos)
+            tgEditKb(token, chatId, msgId, readJsonString(chunk, tp + 7), kbJson(std::vector<BtnRow>()));
+        scpSendScene(token, chatId, path, v, i);
+        return;
+    }
     const int k = atoi(p[4].c_str());
     if (i == v.size() || v[i].role < 0 || v[i].scene < 0 || v[i].day != atoi(p[2].c_str()) ||
         v[i].scene != atoi(p[3].c_str()) || k < 0 || k > 2 || v[i].lastDate == dateStr(0)) {
@@ -4907,14 +4945,23 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
     // старе повідомлення: прибираємо кнопки й показуємо вибір; результат — окремим повідомленням
     tgEditKb(token, chatId, msgId, before.substr(0, before.rfind("\n\n")) + "\n\n➡️ " + o.label,
              kbJson(std::vector<BtnRow>()));
-    sendMessage(token, chatId, scpWho(s) + "\n➡️ " + o.label + "\n\n" + result + "\n\n" + scpStats(s) +
-                               (dayDone && !over ? "\n\n⏳ Продовження завтра." : ""));
+    const std::string res = scpWho(s) + "\n➡️ " + o.label + "\n\n" + result + "\n\n" + scpStats(s);
 
     if (!over) {
-        if (dayDone) { s.lastDate = dateStr(0); s.step = 0; scpSave(path, v); }
-        else scpSendScene(token, chatId, path, v, i);
+        if (dayDone) {
+            s.lastDate = dateStr(0);
+            s.step = 0;
+            scpSave(path, v);
+            sendMessage(token, chatId, res + "\n\n⏳ Продовження завтра.");
+        } else {                       // наступна подія — лише після кнопки «Далі»
+            scpSave(path, v);
+            std::vector<BtnRow> next(1, BtnRow(1, Btn("▶️ Далі",
+                "fd|" + std::to_string(s.id) + "|" + std::to_string(s.day) + "|" + std::to_string(s.step) + "|next")));
+            tgSendKb(token, chatId, res, kbJson(next));
+        }
         return;
     }
+    sendMessage(token, chatId, res);
     s.lastDate = dateStr(0);
     s.step = 0;
 
@@ -6113,6 +6160,8 @@ int main() {
                         "🎟 Олівець\n"
                         "• Дати спроби @нік 3 / Дати спроби собі 5 — додаткові спроби\n"
                         "• Забрати спроби @нік 2 — забрати спроби\n\n"
+                        "🗂 Гра «Фонд»\n"
+                        "• Скидання @нік — почати гру людини заново (роль, дні, фінали); «Скидання себе» — свою\n\n"
                         "ℹ️ Власник / Owner — показує, хто власник (доступна всім)");
                 }
             }
@@ -6227,6 +6276,12 @@ int main() {
                     msg += "\n" + formatDeadlines(v);
                     sendMessage(token, chatId, msg);
                 }
+            }
+            else if (w0 == "скидання" || w0 == "скинути") {
+                if (hasSender && isOwnerUsername(sender.username))
+                    handleScpReset(token, dataDir, chatId, sender, pm.low);
+                else
+                    sendMessage(token, chatId, std::string("⛔ Скидати гру може лише власник (") + OWNER_DISPLAY + ").");
             }
             else if (w0 == "фонд" || w0 == "сцп" || w0 == "scp") {
                 if (hasSender && hasCmdAccess("фонд", sender.username))

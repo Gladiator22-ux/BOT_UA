@@ -4319,7 +4319,7 @@ struct ScpScene { const char* title; const char* text; ScpOpt o[3]; };
 
 static const int SCP_ROLES = 29, SCP_DAYS = 10, SCP_EVENTS = 18;
 static const int SCP_MAX_HP = 10, SCP_MAX_MIND = 10, SCP_MAX_KEY = 99;
-static const int SCP_KEY_NEED = 26;          // стільки зачіпок треба для перемоги (повна смужка)
+static const int SCP_KEY_NEED = 36;          // стільки зачіпок треба для перемоги чи жертви (повна смужка)
 static const int SCP_RISK = 35, SCP_BUFF_CHANCE = 35;
 
 // ---------- Сюжетні лінії ролей: [роль][день]. На 10-й день варіанти = перемога / втеча / забуття ----------
@@ -6328,19 +6328,16 @@ static std::string scpSceneText(const ScpPlayer& s) {
     return t + "\n\n" + scpStats(s);
 }
 
-// ---------- Які фінали відкриті: залежить від виборів за дні 1–9 ----------
-// k: 0 перемога, 1 втеча, 2 забуття (відкрите завжди), 3 жертва, 4 темний фінал
+// ---------- Фінал визначається сам за діями гравця за дні 1–9 ----------
+// Повертає: 0 перемога, 1 втеча, 2 забуття, 3 жертва, 4 темний фінал
 static const int SCP_ALL_MOVES = 27;                 // 9 днів по 3 вибори
-static const int SCP_NEED_SELF_ESCAPE = 5, SCP_NEED_BRAVE = 8, SCP_NEED_SELF_DARK = 10;
+static const int SCP_KEY_ESCAPE = 26, SCP_KEY_OBLIVION = 16, SCP_NEED_BRAVE = 8;
 
-// nullptr — фінал доступний, інакше пояснення, чому замкнений
-static const char* scpFinalLock(const ScpPlayer& s, int k) {
-    if (k == 0) return s.key >= SCP_KEY_NEED ? nullptr : "Замало доказів для перемоги. Обери інший шлях.";
-    if (s.moves < SCP_ALL_MOVES) return nullptr;     // гру почато до оновлення — не караємо
-    if (k == 1 && s.self < SCP_NEED_SELF_ESCAPE) return "Щоб утекти, треба було частіше берегти сили.";
-    if (k == 3 && s.brave < SCP_NEED_BRAVE) return "Жертва під силу лише тому, хто часто ризикував.";
-    if (k == 4 && s.self < SCP_NEED_SELF_DARK) return "Темний шлях відкривається тим, хто зазвичай дбав про себе.";
-    return nullptr;
+static int scpFinalFor(const ScpPlayer& s) {
+    if (s.key >= SCP_KEY_NEED) return s.brave >= SCP_NEED_BRAVE ? 3 : 0;   // доказів досить
+    if (s.key >= SCP_KEY_ESCAPE) return 1;
+    if (s.key >= SCP_KEY_OBLIVION) return 2;
+    return 4;
 }
 
 // Післямова: як гравець поводився найчастіше
@@ -6419,12 +6416,11 @@ static void scpSendScene(const std::string& token, const std::string& dataDir, l
     }
     const ScpScene& sc = scpScene(s);
     std::vector<BtnRow> rows;
-    const bool finalDay = s.day == SCP_DAYS;
-    for (int k = 0; k < (finalDay ? 5 : 3); ++k) {
-        std::string label = k < 3 ? sc.o[k].label : SCP_EXTRA_FINAL[s.role][k - 3].label;
-        if (finalDay && scpFinalLock(s, k)) label = "🔒 " + label;
-        rows.push_back(BtnRow(1, Btn(label, scpBtn(s, std::to_string(k)))));
-    }
+    if (s.day == SCP_DAYS)                          // фінал гравець не обирає
+        rows.push_back(BtnRow(1, Btn("🏁 Дізнатися свій фінал", scpBtn(s, "0"))));
+    else
+        for (int k = 0; k < 3; ++k)
+            rows.push_back(BtnRow(1, Btn(sc.o[k].label, scpBtn(s, std::to_string(k)))));
     scpSave(scpPath(dataDir, chatId), v);
     scpShow(token, dataDir, chatId, s.id, msgId, bonus + scpSceneText(s), scpKb(rows, s.id, false));
 }
@@ -6605,7 +6601,7 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
         scpShow(token, dataDir, chatId, s.id, msgId,
                  std::string(SCP_LINE) + "\n🚪 За дверима твоя роль:\n\n" + SCP_ROLE_NAME[s.role] + "\n" + SCP_LINE +
                  "\n\n" + SCP_ROLE_INTRO[s.role] + "\n\n" + scpStats(s) +
-                 "\n\n🧭 Які фінали відкриються, залежить від твоїх виборів усі дев'ять днів." +
+                 "\n\n🧭 Фінал ти не обираєш: його визначать твої дії за дев'ять днів." +
                  "\n\n(SCP: scp-wiki.wikidot.com, CC BY-SA 3.0)",
                  scpNextKb(s, "▶️ Почати перший день"));
         return;
@@ -6617,11 +6613,8 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
     }
     const bool finale = s.day == SCP_DAYS;
     if (act.size() != 1 || act[0] < '0' || act[0] > (finale ? '4' : '2')) { tgAnswerCb(token, cbId, ""); return; }
-    const int k = act[0] - '0';
+    const int k = finale ? scpFinalFor(s) : act[0] - '0';
     const ScpOpt& o = k < 3 ? scpScene(s).o[k] : SCP_EXTRA_FINAL[s.role][k - 3];
-    if (finale && scpFinalLock(s, k)) {                  // фінал замкнений — обери інший
-        tgAnswerCb(token, cbId, scpFinalLock(s, k)); return;
-    }
     tgAnswerCb(token, cbId, "");
 
     const bool bad = o.bad != nullptr && randInt(1, 100) <= SCP_RISK;

@@ -6351,6 +6351,128 @@ static std::string scpEpilogue(const ScpPlayer& s) {
     return "🛡 Твій шлях: самозбереження. Багато таємниць так і лишилося за зачиненими дверима.";
 }
 
+// ---------- Рідкість персонажів ----------
+// 0 звичайний, 1 рідкісний, 2 епічний, 3 легендарний
+static const int SCP_RARITY[SCP_ROLES] = { 0,0,0,0,1, 2,2,2,2, 0,0,0,0,0, 1,1,2,0, 1,1,0,1,1,1, 3,3,3,2,2 };
+static const int SCP_WEIGHT[4] = { 10, 5, 2, 1 };       // більше число — частіше випадає
+static const char* const SCP_RARITY_NAME[4] = { "⚪️ Звичайний", "🔵 Рідкісний", "🟣 Епічний", "🟡 Легендарний" };
+
+// ---------- Профіль (окремий файл, «скидання» його не стирає) ----------
+struct ScpProfile {
+    int last, brave, careful, self, clues;
+    int times[SCP_ROLES], ends[SCP_ROLES], cycle[SCP_ROLES];  // ends — біти фіналів, cycle — уже випадав у цьому колі
+    ScpProfile() : last(-1), brave(0), careful(0), self(0), clues(0), times(), ends(), cycle() {}
+};
+
+static ScpProfile scpProfLoad(const std::string& dir, long long chatId, long long playerId) {
+    ScpProfile p;
+    std::ifstream f(scpPlayerFile(dir, "prof", chatId, playerId).c_str());
+    if (f >> p.last >> p.brave >> p.careful >> p.self >> p.clues)
+        for (int r = 0; r < SCP_ROLES; ++r) f >> p.times[r] >> p.ends[r] >> p.cycle[r];
+    return p;
+}
+
+static void scpProfSave(const std::string& dir, long long chatId, long long playerId, const ScpProfile& p) {
+    std::ofstream f(scpPlayerFile(dir, "prof", chatId, playerId).c_str(), std::ios::trunc);
+    f << p.last << ' ' << p.brave << ' ' << p.careful << ' ' << p.self << ' ' << p.clues << '\n';
+    for (int r = 0; r < SCP_ROLES; ++r) f << p.times[r] << ' ' << p.ends[r] << ' ' << p.cycle[r] << '\n';
+}
+
+// Нова роль: без повторів, доки не випадуть усі; шанс залежить від рідкості
+static int scpPickRole(ScpProfile& p) {
+    int total = 0;
+    for (int r = 0; r < SCP_ROLES; ++r) if (!p.cycle[r] && r != p.last) total += SCP_WEIGHT[SCP_RARITY[r]];
+    if (total == 0) {                                   // коло пройдено — починаємо нове
+        for (int r = 0; r < SCP_ROLES; ++r) p.cycle[r] = 0;
+        for (int r = 0; r < SCP_ROLES; ++r) if (r != p.last) total += SCP_WEIGHT[SCP_RARITY[r]];
+    }
+    int x = randInt(1, total), role = 0;
+    for (; role < SCP_ROLES; ++role) {
+        if (p.cycle[role] || role == p.last) continue;
+        x -= SCP_WEIGHT[SCP_RARITY[role]];
+        if (x <= 0) break;
+    }
+    p.cycle[role] = 1; p.last = role; ++p.times[role];
+    return role;
+}
+
+struct ScpTotals { int games, played, finished, victories, fullRoles, deaths, mad, legendary; };
+
+static ScpTotals scpTotals(const ScpProfile& p) {
+    ScpTotals t = ScpTotals();
+    for (int r = 0; r < SCP_ROLES; ++r) {
+        t.games += p.times[r];
+        if (p.times[r]) { ++t.played; if (SCP_RARITY[r] == 3) ++t.legendary; }
+        const int e = p.ends[r];
+        for (int b = 2; b < 7; ++b) t.finished += (e >> b) & 1;
+        t.victories += (e >> 2) & 1;
+        if ((e & 0x7C) == 0x7C) ++t.fullRoles;
+        t.deaths += e & 1;
+        t.mad += (e >> 1) & 1;
+    }
+    return t;
+}
+
+static std::string scpProfileText(const ScpProfile& p, const std::string& name) {
+    const ScpTotals t = scpTotals(p);
+    if (!t.games) return "👤 " + name + "\nПрофіль порожній. Напиши «фонд» і почни гру.";
+    const char* style = (p.brave >= p.careful && p.brave >= p.self) ? "🔥 Ризикований"
+                        : (p.careful >= p.self ? "🔎 Обачний" : "🛡 Бережеш себе");
+    std::string out = "👤 Профіль: " + name +
+        "\n\n🎮 Ігор: " + std::to_string(t.games) +
+        "\n🎭 Персонажів: " + std::to_string(t.played) + " з " + std::to_string(SCP_ROLES) +
+        "\n🏁 Відкрито фіналів: " + std::to_string(t.finished) + " з " + std::to_string(SCP_ROLES * 5) +
+        "\n🔎 Зачіпок за весь час: " + std::to_string(p.clues) +
+        "\n\n🧭 Стиль гри: " + (p.brave + p.careful + p.self ? style : "ще невідомий") +
+        "\nРизик: " + std::to_string(p.brave) + " · Обачність: " + std::to_string(p.careful) +
+        " · Берегти себе: " + std::to_string(p.self) + "\n\n📚 Твої персонажі:";
+    static const char* const E[7] = { "💀", "🌀", "👑", "🏃", "☕", "🕯", "🖤" };
+    for (int r = 0; r < SCP_ROLES; ++r) {
+        if (!p.times[r]) continue;
+        std::string icons;
+        for (int b = 0; b < 7; ++b) if ((p.ends[r] >> b) & 1) icons += E[b];
+        out += "\n" + std::string(SCP_RARITY_NAME[SCP_RARITY[r]]).substr(0, std::string(SCP_RARITY_NAME[SCP_RARITY[r]]).find(' ')) +
+               " " + SCP_ROLE_NAME[r] + " ×" + std::to_string(p.times[r]) + (icons.empty() ? std::string() : "  " + icons);
+    }
+    return out;
+}
+
+static std::string scpAchievements(const ScpProfile& p) {
+    const ScpTotals t = scpTotals(p);
+    struct A { const char* title; const char* what; int have, need; };
+    const A a[] = {
+        { "Перший крок", "зіграти першу гру", t.games, 1 },
+        { "Дійшов до кінця", "відкрити перший фінал", t.finished, 1 },
+        { "Переможець", "перша перемога", t.victories, 1 },
+        { "Легенда Фонду", "перемогти за 10 персонажів", t.victories, 10 },
+        { "Актор", "зіграти за 10 персонажів", t.played, 10 },
+        { "Всі обличчя", "зіграти за всіх персонажів", t.played, SCP_ROLES },
+        { "Щасливчик", "отримати легендарного персонажа", t.legendary, 1 },
+        { "Повна історія", "усі 5 фіналів одного персонажа", t.fullRoles, 1 },
+        { "Колекціонер", "відкрити 50 фіналів", t.finished, 50 },
+        { "Абсолют", "відкрити всі фінали", t.finished, SCP_ROLES * 5 },
+        { "Відчайдух", "50 ризикованих дій", p.brave, 50 },
+        { "Обачний", "100 обачних дій", p.careful, 100 },
+        { "Виживальник", "50 разів поберегти себе", p.self, 50 },
+        { "Детектив", "знайти 100 зачіпок", p.clues, 100 },
+        { "Не пощастило", "вперше загинути", t.deaths, 1 },
+        { "Голоси в голові", "вперше збожеволіти", t.mad, 1 } };
+    std::string open, locked;
+    int done = 0;
+    const int n = (int)(sizeof(a) / sizeof(a[0]));
+    for (int i = 0; i < n; ++i) {
+        std::string line = std::string("\n") + a[i].title + "\n     За що: " + a[i].what;
+        if (a[i].have >= a[i].need) { ++done; open += "\n✅" + line.substr(1); }
+        else {
+            locked += "\n🔒" + line.substr(1);
+            if (a[i].need > 1) locked += " (" + std::to_string(a[i].have) + "/" + std::to_string(a[i].need) + ")";
+        }
+    }
+    return "🏆 Досягнення: " + std::to_string(done) + " з " + std::to_string(n) +
+           "\n\n— Розблоковані —" + (open.empty() ? std::string("\nПоки жодного.") : open) +
+           (locked.empty() ? std::string() : "\n\n— Ще закриті —" + locked);
+}
+
 static std::string scpBtn(const ScpPlayer& s, const std::string& act) {
     return "fd|" + std::to_string(s.id) + "|" + std::to_string(s.day) + "|" + std::to_string(s.step) + "|" + act;
 }
@@ -6361,6 +6483,10 @@ static std::string scpFdData(long long playerId, const std::string& act, long lo
 
 // Під ігровими кнопками завжди є «Історія»; коли хід на сьогодні скінчено — ще й «Видалити».
 static std::string scpKb(std::vector<BtnRow> rows, long long playerId, bool canDelete) {
+    BtnRow prof;
+    prof.push_back(Btn("👤 Профіль", scpFdData(playerId, "prof")));
+    prof.push_back(Btn("🏆 Досягнення", scpFdData(playerId, "ach")));
+    rows.push_back(prof);
     BtnRow last;
     last.push_back(Btn("📜 Історія", scpFdData(playerId, "hist")));
     if (canDelete) last.push_back(Btn("🗑 Видалити повідомлення", scpFdData(playerId, "del")));
@@ -6390,7 +6516,7 @@ static void scpSendDoors(const std::string& token, const std::string& dataDir, l
             std::string(SCP_LINE) + "\n🗂 ФОНД SCP · ЗОНА-19\n" + SCP_LINE + "\n\n" + s.name +
             ", перед тобою троє дверей.\nЗа однією з них твоя доля на наступні десять днів. "
             "Яку роль отримаєш, не знає ніхто.\n\n🚪   🚪   🚪\n\nОбирай:",
-            kbJson(std::vector<BtnRow>(1, row)));
+            scpKb(std::vector<BtnRow>(1, row), s.id, false));
 }
 
 static void scpSendScene(const std::string& token, const std::string& dataDir, long long chatId,
@@ -6452,6 +6578,12 @@ static void handleScpCommand(const std::string& token, const std::string& dataDi
                 return;
             }
         scpSendTemp(token, chatId, m.id, cmdId, "🚪 У тебе зараз немає активної гри. Напиши «фонд».");
+        return;
+    }
+    if (low.size() > 1 && (startsWith(low[1], "проф") || startsWith(low[1], "досяг"))) {
+        const ScpProfile pr = scpProfLoad(dataDir, chatId, m.id);
+        scpSendTemp(token, chatId, m.id, cmdId, startsWith(low[1], "проф")
+                    ? scpProfileText(pr, m.name.empty() ? m.username : m.name) : scpAchievements(pr));
         return;
     }
     if (low.size() > 1 && startsWith(low[1], "істор")) {
@@ -6566,6 +6698,23 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
         tgEditKb(token, chatId, msgId, t, kbJson(rows));
         return;
     }
+    if (p[4] == "prof" || p[4] == "ach") {       // профіль і досягнення
+        const bool prof = p[4] == "prof";
+        const ScpProfile pr = scpProfLoad(dataDir, chatId, from.id);
+        const std::string t = prof ? scpProfileText(pr, from.name.empty() ? from.username : from.name)
+                                   : scpAchievements(pr);
+        const ScpScreen sc = scpScreenLoad(dataDir, chatId, from.id);
+        BtnRow nav;
+        nav.push_back(Btn("📜 Історія", scpFdData(from.id, "hist")));
+        nav.push_back(prof ? Btn("🏆 Досягнення", scpFdData(from.id, "ach"))
+                           : Btn("👤 Профіль", scpFdData(from.id, "prof")));
+        std::vector<BtnRow> rows(1, nav);
+        rows.push_back(BtnRow(1, msgId == sc.msg ? Btn("⬅️ Назад", scpFdData(from.id, "back"))
+                                                 : Btn("🗑 Видалити повідомлення", scpFdData(from.id, "del"))));
+        tgAnswerCb(token, cbId, "");
+        tgEditKb(token, chatId, msgId, utf8Cut(t, 7500), kbJson(rows));
+        return;
+    }
     if (p[4] == "back") {
         const ScpScreen sc = scpScreenLoad(dataDir, chatId, from.id);
         tgAnswerCb(token, cbId, "");
@@ -6589,7 +6738,9 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
     if (door) {                       // двері -> випадкова роль
         tgAnswerCb(token, cbId, "Двері відчиняються...");
         scpHistClear(dataDir, chatId, from.id);      // нова гра — нова історія
-        s.role = randInt(0, SCP_ROLES - 1);
+        ScpProfile pr = scpProfLoad(dataDir, chatId, from.id);
+        s.role = scpPickRole(pr);
+        scpProfSave(dataDir, chatId, from.id, pr);
         s.clues.clear();
         s.day = s.step = s.open = s.shield = 0;
         s.evOff = randInt(0, SCP_EVENTS - 1);
@@ -6599,7 +6750,8 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
         s.brave = s.self = s.moves = 0;
         scpSave(path, v);
         scpShow(token, dataDir, chatId, s.id, msgId,
-                 std::string(SCP_LINE) + "\n🚪 За дверима твоя роль:\n\n" + SCP_ROLE_NAME[s.role] + "\n" + SCP_LINE +
+                 std::string(SCP_LINE) + "\n🚪 За дверима твоя роль:\n\n" + SCP_ROLE_NAME[s.role] + "\n" +
+                 SCP_RARITY_NAME[SCP_RARITY[s.role]] + "\n" + SCP_LINE +
                  "\n\n" + SCP_ROLE_INTRO[s.role] + "\n\n" + scpStats(s) +
                  "\n\n🧭 Фінал ти не обираєш: його визначать твої дії за дев'ять днів." ,
                  scpNextKb(s, "▶️ Почати перший день"));
@@ -6631,8 +6783,13 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
         if (o.bad) ++s.brave;            // ризикнув (навіть якщо пощастило)
         else if (o.key == 0) ++s.self;   // поберіг себе
     }
+    ScpProfile pr = scpProfLoad(dataDir, chatId, from.id);
+    if (!finale) {
+        if (o.bad) ++pr.brave; else if (o.key == 0) ++pr.self; else ++pr.careful;
+    }
     int fresh = -1;
     if (dkey > 0 && o.clue) {
+        ++pr.clues;
         fresh = scpClueId(s, k);
         s.clues += (s.clues.empty() ? "" : ",") + std::to_string(fresh);
     }
@@ -6660,6 +6817,8 @@ static void handleScpCallback(const std::string& token, const std::string& dataD
     else if (s.mind <= 0) e = 1;
     else if (finale) e = 2 + k;
 
+    if (e >= 0) pr.ends[s.role] |= 1 << e;
+    scpProfSave(dataDir, chatId, from.id, pr);
     s.open = 0;
     if (e < 0) {
         res += (change.empty() ? std::string() : "\n" + change) + "\n\n" + scpStats(s) + "\n\n" + scpClueList(s, fresh);

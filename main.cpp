@@ -2877,6 +2877,188 @@ static void parseNumberList(const std::string& w, std::set<int>& out) {
     }
 }
 
+// ================= Промокоди =================
+// promos.txt: код|см|до_якого_часу (0 — безстроково); promo_used.txt: код|чат|користувач
+struct Promo { std::string code; int cm; long long until; };
+struct PromoDraft { std::string code; int cm; };
+static std::map<ChatMsg, PromoDraft>& promoDrafts() { static std::map<ChatMsg, PromoDraft> m; return m; }
+
+static std::vector<Promo> loadPromos(const std::string& dataDir) {
+    std::vector<Promo> v;
+    std::ifstream f(dataPath(dataDir, "promos.txt").c_str());
+    std::string line;
+    while (std::getline(f, line)) {
+        std::vector<std::string> p = splitBar(trim(line), 3);
+        if (p.size() < 3) continue;
+        Promo x; x.code = p[0]; x.cm = std::atoi(p[1].c_str()); x.until = std::strtoll(p[2].c_str(), nullptr, 10);
+        v.push_back(x);
+    }
+    return v;
+}
+
+static bool savePromos(const std::string& dataDir, const std::vector<Promo>& v) {
+    std::ofstream f(dataPath(dataDir, "promos.txt").c_str(), std::ios::trunc);
+    for (size_t i = 0; i < v.size(); ++i) f << v[i].code << "|" << v[i].cm << "|" << v[i].until << "\n";
+    f.flush();
+    return f.good();
+}
+
+static std::string promoLeft(long long until) {
+    if (until == 0) return "безстроково";
+    long long s = until - (long long)std::time(nullptr);
+    if (s <= 0) return "вже не діє";
+    long long d = s / 86400, h = s % 86400 / 3600, m = (s % 3600 + 59) / 60;
+    if (m == 60) { m = 0; ++h; }
+    if (h == 24) { h = 0; ++d; }
+    std::string r;
+    if (d) r += std::to_string(d) + " дн ";
+    if (h) r += std::to_string(h) + " год ";
+    if (m && !d) r += std::to_string(m) + " хв";
+    return trim(r);
+}
+
+static std::string promoCopyKb(const std::string& code) {
+    return "{\"inline_keyboard\":[[{\"text\":\"📋 Скопіювати промокод\",\"copy_text\":{\"text\":\"" +
+           jsonEscape(code) + "\"}}]]}";
+}
+
+// Власник обирає термін дії кнопками
+static void promoAskTerm(const std::string& token, long long chatId, const std::string& code, int cm) {
+    std::vector<BtnRow> rows;
+    BtnRow a; a.push_back(Btn("1 год", "pr|3600")); a.push_back(Btn("6 год", "pr|21600")); a.push_back(Btn("1 день", "pr|86400"));
+    BtnRow c; c.push_back(Btn("3 дні", "pr|259200")); c.push_back(Btn("7 днів", "pr|604800")); c.push_back(Btn("30 днів", "pr|2592000"));
+    BtnRow d; d.push_back(Btn("♾ Безстроково", "pr|0")); d.push_back(Btn("✖️ Скасувати", "pr|x"));
+    rows.push_back(a); rows.push_back(c); rows.push_back(d);
+    long long id = tgSendKb(token, chatId,
+        "🎁 НОВИЙ ПРОМОКОД\n━━━━━━━━━━━━\n🔑 Код: " + code + "\n📏 Приз: +" + std::to_string(cm) +
+        " см\n━━━━━━━━━━━━\n⏳ Скільки він буде дійсний?", kbJson(rows));
+    if (id) { PromoDraft dr; dr.code = code; dr.cm = cm; promoDrafts()[ChatMsg(chatId, id)] = dr; }
+}
+
+static void handlePromoCallback(const std::string& token, const std::string& dataDir,
+                                const std::string& chunk, size_t cbPos) {
+    const std::string idPat = "\"callback_query\":{\"id\":\"";
+    std::string cbId = readJsonString(chunk, cbPos + idPat.size() - 1);
+    Member from;
+    if (!parseUserAt(chunk, cbPos, from) || !isOwnerUsername(from.username)) {
+        tgAnswerCb(token, cbId, "⛔ Це кнопки власника бота"); return;
+    }
+    const std::string chatPat = "\"chat\":{\"id\":";
+    size_t cp = chunk.find(chatPat, cbPos);
+    size_t mp = findKey(chunk, "message_id", cbPos);
+    size_t dp = chunk.rfind("\"data\":\"");
+    if (cp == std::string::npos || mp == std::string::npos || dp == std::string::npos) return;
+    long long chatId = std::strtoll(chunk.c_str() + cp + chatPat.size(), nullptr, 10);
+    long long msgId = std::strtoll(chunk.c_str() + mp, nullptr, 10);
+    std::string data = readJsonString(chunk, dp + 7);
+    std::map<ChatMsg, PromoDraft>::iterator it = promoDrafts().find(ChatMsg(chatId, msgId));
+    if (it == promoDrafts().end()) { tgAnswerCb(token, cbId, "⌛ Меню застаріло, створи код ще раз"); return; }
+    const std::string emptyKb = kbJson(std::vector<BtnRow>());
+    PromoDraft dr = it->second;
+    if (data == "pr|x") {
+        promoDrafts().erase(it);
+        tgEditKb(token, chatId, msgId, "✖️ Створення промокоду скасовано.", emptyKb);
+        tgAnswerCb(token, cbId, ""); return;
+    }
+    long long secs = std::strtoll(data.c_str() + 3, nullptr, 10);
+    std::vector<Promo> v = loadPromos(dataDir);
+    for (size_t i = v.size(); i-- > 0; ) if (v[i].code == dr.code) v.erase(v.begin() + i);
+    Promo p; p.code = dr.code; p.cm = dr.cm;
+    p.until = secs == 0 ? 0 : (long long)std::time(nullptr) + secs;
+    v.push_back(p);
+    if (!savePromos(dataDir, v)) { tgAnswerCb(token, cbId, "❌ Не вдалося зберегти"); return; }
+    promoDrafts().erase(it);
+    tgEditKb(token, chatId, msgId,
+        "✅ ПРОМОКОД АКТИВНИЙ\n━━━━━━━━━━━━\n🔑 " + p.code + "\n📏 +" + std::to_string(p.cm) +
+        " см\n⏳ " + promoLeft(p.until) + "\n━━━━━━━━━━━━\n💬 Щоб забрати приз, треба просто написати код у груповому чаті.",
+        promoCopyKb(p.code));
+    tgAnswerCb(token, cbId, "Готово 🎉");
+}
+
+// Повертає true, якщо повідомлення було про промокод і вже оброблене
+static bool handlePromoMessage(const std::string& token, const std::string& dataDir, long long chatId,
+                               const ParsedMsg& pm, const Member& sender,
+                               const std::string& pencilPath, const std::string& membersPath) {
+    const std::vector<std::string>& w = pm.low;
+    const bool owner = isOwnerUsername(sender.username);
+    size_t a = 0;   // де починаються аргументи
+    bool cmd = false;
+    if (w[0] == "промо" || w[0] == "промокод" || w[0] == "promo") { cmd = true; a = 1; }
+    else if (w.size() > 1 && (w[0] == "додати" || w[0] == "add") &&
+             (w[1] == "промо" || w[1] == "промокод" || w[1] == "promo")) {
+        cmd = true; a = 2;
+        if (!owner) { sendMessage(token, chatId, "⛔ Створювати промокоди може лише власник бота."); return true; }
+    }
+    std::vector<Promo> v = loadPromos(dataDir);
+
+    if (cmd) {
+        const size_t n = w.size() - a;
+        if (owner && n == 0) {
+            if (v.empty()) sendMessage(token, chatId, "🎁 Промокодів ще нема.\nСтворити: Додати промокод КОД 50");
+            for (size_t i = 0; i < v.size(); ++i)
+                tgSendKb(token, chatId, "🎁 " + v[i].code + "\n📏 +" + std::to_string(v[i].cm) + " см\n⏳ " +
+                         promoLeft(v[i].until), promoCopyKb(v[i].code));
+            return true;
+        }
+        if (owner && n == 2 && (w[a] == "видалити" || w[a] == "delete")) {
+            bool found = false;
+            for (size_t i = v.size(); i-- > 0; ) if (v[i].code == w[a + 1]) { v.erase(v.begin() + i); found = true; }
+            sendMessage(token, chatId, found && savePromos(dataDir, v) ? "🗑 Промокод видалено." : "⚠️ Такого коду нема.");
+            return true;
+        }
+        if (owner && n == 2) {
+            const std::string code = w[a];
+            const int cm = std::atoi(w[a + 1].c_str());
+            if (code.size() > 64 || code.find('|') != std::string::npos || cm < 1 || cm > 10000)
+                sendMessage(token, chatId, "⚠️ Код — одне слово без «|», сантиметри — від 1 до 10000.\nПриклад: Додати промокод ЯЛИНКА 67");
+            else
+                promoAskTerm(token, chatId, code, cm);
+            return true;
+        }
+        if (n != 1) {
+            sendMessage(token, chatId, owner
+                ? "🎁 Додати промокод КОД 50\n📋 Промо — список\n🗑 Промо видалити КОД"
+                : "🎁 Щоб забрати приз, напиши: промо КОД");
+            return true;
+        }
+    } else if (w.size() != 1) return false;
+
+    const std::string code = cmd ? w[a] : w[0];
+    size_t i = 0;
+    while (i < v.size() && v[i].code != code) ++i;
+    if (i == v.size()) {
+        if (cmd) sendMessage(token, chatId, "🤷 Такого промокоду нема.");
+        return cmd;
+    }
+    if (v[i].until != 0 && v[i].until <= (long long)std::time(nullptr)) {
+        sendMessage(token, chatId, "⌛ Цей промокод уже не діє.");
+        return true;
+    }
+    if (chatId > 0) { sendMessage(token, chatId, "🎁 Напиши цей код у груповому чаті, щоб приз пішов у рейтинг."); return true; }
+
+    const std::string key = code + "|" + std::to_string(chatId) + "|" + std::to_string(sender.id);
+    const std::string usedPath = dataPath(dataDir, "promo_used.txt");
+    std::ifstream f(usedPath.c_str());
+    std::string line;
+    while (std::getline(f, line))
+        if (trim(line) == key) { sendMessage(token, chatId, "🙂 Ти вже забрав приз за цим кодом."); return true; }
+    f.close();
+    // Спершу записуємо використання, щоб приз не можна було отримати двічі
+    std::ofstream o(usedPath.c_str(), std::ios::app);
+    o << key << "\n";
+    o.flush();
+    long long now = 0;
+    if (!o.good() || !adjustPencil(pencilPath, sender.id, v[i].cm, now)) {
+        sendMessage(token, chatId, "❌ Не вдалося видати приз: немає доступу до сховища.");
+        return true;
+    }
+    refreshPencilTopFile(dataDir, chatId, pencilPath, membersPath);
+    const std::string who = sender.name.empty() ? sender.username : sender.name;
+    sendMessage(token, chatId, "🎉🎁 " + who + ", промокод спрацював!\n📈 +" + std::to_string(v[i].cm) +
+                " см\n✏️ Тепер олівець: " + std::to_string(now) + " см");
+    return true;
+}
+
 // Обробка натискання кнопки (callback_query)
 static void handleDeadlineCallback(const std::string& token, const std::string& dataDir,
                                    const std::set<long long>& allowed, const std::string& chunk, size_t cbPos) {
@@ -7565,6 +7747,9 @@ int main() {
                 size_t cbPos = chunk.find("\"callback_query\":{");
                 if (cbPos != std::string::npos) {
                     Member cbu;
+                    if (chunk.find("\"data\":\"pr|") != std::string::npos)
+                        handlePromoCallback(token, dataDir, chunk, cbPos);
+                    else
                     if (chunk.find("\"data\":\"rl|") != std::string::npos)
                         handleRelayCallback(token, chunk, cbPos);
                     else if (chunk.find("\"data\":\"tr|") != std::string::npos)
@@ -7931,7 +8116,10 @@ int main() {
                     sendMessage(token, chatId, std::string("⛔ Власник (") + OWNER_DISPLAY + ") закрив тобі доступ до цієї команди.");
                     continue;
                 }
-            }
+            }
+            if (hasSender && handlePromoMessage(token, dataDir, chatId, pm, sender,
+                    dataPath(dataDir, "pencils_" + std::to_string(chatId) + ".txt"), membersPath))
+                continue;
             if (isPencilRoll) {
                 if (!hasSender) {
                     sendMessage(token, chatId, "⚠️ Не можу визначити, хто ти.");
@@ -8470,6 +8658,7 @@ int main() {
                     "🎟 8. Дати спроби / Give tries @нік 3 (або Дати спроби собі 5), Забрати спроби / Take tries @нік 2 — додаткові спроби «Збільшити олівець» понад одну на день (лише власник бота);\n"
 "🤫 9. Тиша / Silence 2 год (або 30 хв, 1 день / 2 hours, 30 min, 1 day; без часу — 1 год) — бот мовчить у чаті, працює лише завантаження відео; Тиша стоп — зняти; Тиша статус — скільки лишилось;\n"
                     "🔑 10. Дати доступ / Give access @нік, Забрати доступ / Take access @нік, Доступ / Access — хто може користуватися ботом; Дати доступ ігнор @нік, Забрати доступ погода @нік — доступ до будь-якої окремої команди (лише власник бота);\n"
+                    "🎁 Промокоди: Додати промокод КОД 50 (термін обираєш кнопками), Промо — список із кнопкою копіювання, Промо видалити КОД;\n"
                     "👑 11. Власник / Owner — показати, хто власник бота ("
                     + std::string(OWNER_DISPLAY) + ").");
             }

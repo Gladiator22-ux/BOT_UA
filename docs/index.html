@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+ґ<!DOCTYPE html>
 <html lang="uk">
 <head>
 <meta charset="UTF-8">
@@ -46,7 +46,7 @@ section{display:none}section.on{display:block}
 <body>
 <div class="lights" id="lights"></div>
 <h1>🍏 Живчик 🎄</h1>
-<small style="text-align:center">версія 3</small>
+<small style="text-align:center">версія 4</small>
 
 <section id="s0" class="on">
   <div class="card"><p id="hello" style="margin-top:0"></p><div class="time" id="timer"></div></div>
@@ -65,7 +65,8 @@ section{display:none}section.on{display:block}
       <text x="150" y="52" font-size="44" text-anchor="middle">⭐</text>
       <g id="toys"></g>
     </svg>
-    <small>Натисни на ялинку, щоб повісити прикрасу</small>
+    <small>Вибери прикрасу й тикай по ялинці</small>
+    <button id="pickBtn">🎄 Прикраси</button>
     <button id="clear">Зняти все</button>
   </div>
   <div class="card" style="text-align:center">
@@ -118,7 +119,7 @@ section{display:none}section.on{display:block}
 <div id="menu">
   <b>Прикраси</b>
   <div id="toylist"></div>
-  <button id="remove">Зняти</button> <button id="close">Закрити</button>
+  <button id="close">Закрити</button>
 </div>
 <nav id="nav"></nav>
 
@@ -173,7 +174,7 @@ function tick() {
 }
 tick(); setInterval(tick, 1000);
 
-// ялинка: намальовані прикраси
+// ялинка
 const cap = '<rect x="-4" y="-15" width="8" height="5" fill="#d9d9d9"/>';
 const ball = (c, extra='') => cap + `<circle r="11" fill="${c}"/>${extra}<circle cx="-4" cy="-4" r="3" fill="#fff" opacity=".7"/>`;
 const ART = {
@@ -189,7 +190,7 @@ const ART = {
   disco: ['Диско-куля', ball('#adb5bd', '<path d="M-10-4H10M-10 4H10M-4-10V10M4-10V10" stroke="#495057"/>'), 1],
   angel: ['Янгол', '<ellipse cx="-8" cy="0" rx="7" ry="4" fill="#fff"/><ellipse cx="8" cy="0" rx="7" ry="4" fill="#fff"/><path d="M0-4L-8 13H8Z" fill="#ffd6e0"/><circle cy="-6" r="5" fill="#ffe0bd"/><ellipse cy="-13" rx="6" ry="2" fill="none" stroke="#ffd23f" stroke-width="2"/>', 1]
 };
-let my = null, spot = null, pen = null;
+let my = null, pick = null, pen = null;
 const svg = $('tree');
 const art = k => (ART[k] || ART.red)[1];
 const drawTree = () => $('toys').innerHTML = my.toys.map(([x, y, k], i) =>
@@ -197,34 +198,39 @@ const drawTree = () => $('toys').innerHTML = my.toys.map(([x, y, k], i) =>
 const keep = () => { save('tree', my); drawTree(); };
 const closeMenu = () => $('menu').style.display = 'none';
 function openMenu() {
+  if (!my) return;
   $('toylist').innerHTML = '';
   Object.entries(ART).forEach(([k, [name, shape, rare]]) => {
     const locked = rare && !my.got.includes(k);
     const b = document.createElement('button');
     b.innerHTML = `<svg viewBox="-17 -17 34 34">${shape}</svg>${locked ? '🔒 ' : ''}${name}`;
+    if (k === pick) b.style.background = '#c6ea3b';
     b.onclick = () => {
       if (locked) return say('Ця прикраса випадає з подарунка.');
-      if (spot.i !== undefined) my.toys[spot.i][2] = k;
-      else if (my.toys.length < 60) my.toys.push([spot.x, spot.y, k]);
-      else return say('Ялинка вже повна!');
-      keep(); closeMenu(); buzz();
+      pick = k;
+      $('pickBtn').textContent = '🎄 ' + name;
+      closeMenu();
     };
     $('toylist').append(b);
   });
-  $('remove').style.display = spot.i !== undefined ? '' : 'none';
   $('menu').style.display = 'block';
 }
 svg.onclick = ev => {
   if (!my) return;
   const toy = ev.target.closest('[data-i]');
-  if (toy) spot = {i: +toy.dataset.i};
-  else if (ev.target.closest('.leaf')) {
+  if (toy) {
+    const i = +toy.dataset.i;
+    if (!pick || my.toys[i][2] === pick) my.toys.splice(i, 1);
+    else my.toys[i][2] = pick;
+  } else if (ev.target.closest('.leaf')) {
+    if (!pick) return openMenu();
+    if (my.toys.length >= 60) return say('Ялинка вже повна!');
     const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(svg.getScreenCTM().inverse());
-    spot = {x: Math.round(p.x), y: Math.round(p.y)};
+    my.toys.push([Math.round(p.x), Math.round(p.y), pick]);
   } else return;
-  openMenu();
+  keep(); buzz();
 };
-$('remove').onclick = () => { my.toys.splice(spot.i, 1); keep(); closeMenu(); };
+$('pickBtn').onclick = openMenu;
 $('close').onclick = closeMenu;
 $('clear').onclick = () => { if (my) { my.toys = []; keep(); } };
 const showShelf = () => {
@@ -380,7 +386,7 @@ async function play() {
   } catch (e) { embed(); }
 }
 
-// переклад прямо в додатку
+// переклад
 async function translateText() {
   const t = $('tr').value.trim();
   if (!t) return;
@@ -394,4 +400,3 @@ async function translateText() {
   }
 }
 </script>
-</body>

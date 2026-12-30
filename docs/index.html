@@ -1,4 +1,4 @@
-ґ<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="uk">
 <head>
 <meta charset="UTF-8">
@@ -17,7 +17,7 @@ h1{font:800 26px Unbounded,sans-serif;text-align:center;margin:8px 0 14px}
 .lights i:nth-child(3n+1){background:#8ee53f;box-shadow:0 0 12px #8ee53f}
 .lights i:nth-child(even){animation-delay:.8s}
 @keyframes blink{to{opacity:.3}}
-.flake{position:fixed;top:-20px;pointer-events:none;animation:fall linear infinite;z-index:9}
+.flake{position:fixed;top:-20px;pointer-events:none;animation:fall linear infinite;z-index:31}
 @keyframes fall{to{transform:translate(30px,110vh) rotate(360deg)}}
 .card{background:#ffffff17;border:1px solid #ffffff2e;border-radius:20px;padding:14px;margin-bottom:12px}
 .row{display:flex;justify-content:space-between;align-items:center;gap:10px}
@@ -36,6 +36,9 @@ iframe{width:100%;height:65vh;border:0;border-radius:16px;margin-top:10px}
 #toylist svg{display:block;margin:auto;width:44px;height:44px}
 #gift{font-size:96px;background:none;padding:0;animation:shake 1.4s infinite}
 @keyframes shake{80%{transform:rotate(0)}85%{transform:rotate(-12deg)}90%{transform:rotate(12deg)}}
+#pop{position:fixed;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;background:#000a;font:800 52px Unbounded,sans-serif;color:#ffd23f}
+#pop b{animation:pop 1s cubic-bezier(.2,1.6,.4,1)}
+@keyframes pop{from{transform:translateY(120px) scale(0) rotate(-40deg)}}
 video,#player img{width:100%;max-height:70vh;border-radius:16px;margin-top:10px}
 nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:#06122e;padding:8px 6px calc(8px + env(safe-area-inset-bottom));z-index:10}
 nav button{flex:1;background:none;color:#f4fbff;font-size:12px;padding:6px 0}
@@ -46,7 +49,7 @@ section{display:none}section.on{display:block}
 <body>
 <div class="lights" id="lights"></div>
 <h1>🍏 Живчик 🎄</h1>
-<small style="text-align:center">версія 4</small>
+<small style="text-align:center">версія 5</small>
 
 <section id="s0" class="on">
   <div class="card"><p id="hello" style="margin-top:0"></p><div class="time" id="timer"></div></div>
@@ -71,9 +74,8 @@ section{display:none}section.on{display:block}
   </div>
   <div class="card" style="text-align:center">
     <button id="gift" onclick="gift()">🎁</button>
-    <p id="wish">Натисни на подарунок: +67 см щодня</p>
+    <p id="wish"></p>
     <b>Мої подарунки</b><div id="shelf"></div>
-    <button id="share">📣 Похвалитися в чат</button>
   </div>
 </section>
 
@@ -186,9 +188,9 @@ const ART = {
   bow: ['Бантик', '<path d="M0 0L-13-8V8ZM0 0L13-8V8ZM0 0L-6 13M0 0L6 13" fill="#ff4d6d" stroke="#ff4d6d" stroke-width="3"/><circle r="4" fill="#c9184a"/>'],
   flake: ['Сніжинка', '<path d="M0-13V13M-11-6L11 6M-11 6L11-6" stroke="#e8fbff" stroke-width="3" stroke-linecap="round"/>'],
   cookie: ['Пряник', '<g fill="#b5732f" stroke="#b5732f" stroke-width="6" stroke-linecap="round"><circle cy="-8" r="3"/><path d="M-9-1H9M0-3V5L-6 12M0 5L6 12"/></g><path d="M-2-9h1M2-9h1M0 0h1M0 4h1" stroke="#fff" stroke-width="2"/>'],
-  gold: ['Золота', ball('#ffb703', '<path d="M0-7L2-2H7L3 1L5 7L0 3L-5 7L-3 1L-7-2H-2Z" fill="#fff"/>'), 1],
-  disco: ['Диско-куля', ball('#adb5bd', '<path d="M-10-4H10M-10 4H10M-4-10V10M4-10V10" stroke="#495057"/>'), 1],
-  angel: ['Янгол', '<ellipse cx="-8" cy="0" rx="7" ry="4" fill="#fff"/><ellipse cx="8" cy="0" rx="7" ry="4" fill="#fff"/><path d="M0-4L-8 13H8Z" fill="#ffd6e0"/><circle cy="-6" r="5" fill="#ffe0bd"/><ellipse cy="-13" rx="6" ry="2" fill="none" stroke="#ffd23f" stroke-width="2"/>', 1]
+  gold: ['Золота', ball('#ffb703', '<path d="M0-7L2-2H7L3 1L5 7L0 3L-5 7L-3 1L-7-2H-2Z" fill="#fff"/>')],
+  disco: ['Диско-куля', ball('#adb5bd', '<path d="M-10-4H10M-10 4H10M-4-10V10M4-10V10" stroke="#495057"/>')],
+  angel: ['Янгол', '<ellipse cx="-8" cy="0" rx="7" ry="4" fill="#fff"/><ellipse cx="8" cy="0" rx="7" ry="4" fill="#fff"/><path d="M0-4L-8 13H8Z" fill="#ffd6e0"/><circle cy="-6" r="5" fill="#ffe0bd"/><ellipse cy="-13" rx="6" ry="2" fill="none" stroke="#ffd23f" stroke-width="2"/>']
 };
 let my = null, pick = null, pen = null;
 const svg = $('tree');
@@ -200,13 +202,11 @@ const closeMenu = () => $('menu').style.display = 'none';
 function openMenu() {
   if (!my) return;
   $('toylist').innerHTML = '';
-  Object.entries(ART).forEach(([k, [name, shape, rare]]) => {
-    const locked = rare && !my.got.includes(k);
+  Object.entries(ART).forEach(([k, [name, shape]]) => {
     const b = document.createElement('button');
-    b.innerHTML = `<svg viewBox="-17 -17 34 34">${shape}</svg>${locked ? '🔒 ' : ''}${name}`;
+    b.innerHTML = `<svg viewBox="-17 -17 34 34">${shape}</svg>${name}`;
     if (k === pick) b.style.background = '#c6ea3b';
     b.onclick = () => {
-      if (locked) return say('Ця прикраса випадає з подарунка.');
       pick = k;
       $('pickBtn').textContent = '🎄 ' + name;
       closeMenu();
@@ -237,31 +237,32 @@ const showShelf = () => {
   $('shelf').innerHTML = my.log.map(t => `<small>${t}</small>`).join('') || '<small>Ще порожньо</small>';
 };
 load('tree', v => {
-  my = {toys: [], got: [], log: [], ...v};
+  my = {toys: [], log: [], ...v};
   my.toys = my.toys.filter(t => ART[t[2]]);
   drawTree(); showShelf();
 });
 
+// подарунок
 function gift() {
   if (!my || !pen) return;
   const today = new Date().toDateString();
-  if (my.day === today) return $('wish').textContent = 'Наступний подарунок завтра!';
-  my.day = today;
-  pen.size = (pen.size || 0) + 67; save('pencil', pen); showPen();
-  const locked = Object.keys(ART).filter(k => ART[k][2] && !my.got.includes(k));
-  let prize = '+67 см';
-  if (locked.length) { const k = rand(locked); my.got.push(k); prize += ' і прикраса «' + ART[k][0] + '»'; }
-  my.log = [new Date().toLocaleDateString('uk-UA') + ': ' + prize, ...my.log].slice(0, 20);
-  $('wish').textContent = '🎉 ' + prize + '!';
+  if (my.day67 === today) return $('wish').textContent = 'Подарунок уже відкрито';
+  my.day67 = today;
+  pen.size = (pen.size || 0) + 67;
+  save('pencil', pen); showPen();
+  my.log = [new Date().toLocaleDateString('uk-UA') + ': +67 см', ...my.log].slice(0, 20);
+  keep(); showShelf();
+
   $('gift').textContent = '🎊';
-  snow(['🎉','✨','6️⃣','7️⃣'], 50, true);
-  keep(); showShelf(); buzz();
+  const p = document.createElement('div');
+  p.id = 'pop';
+  p.innerHTML = '<b>+67 см</b>';
+  p.onclick = () => p.remove();
+  document.body.append(p);
+  setTimeout(() => p.remove(), 3500);
+  snow(['🎉','✨','✏️'], 50, true);
+  buzz();
 }
-$('share').onclick = () => {
-  if (!my || !my.log.length) return say('Спочатку відкрий подарунок.');
-  tg.openTelegramLink('https://t.me/share/url?url=' + encodeURIComponent(location.href.split('#')[0]) +
-    '&text=' + encodeURIComponent('Мій подарунок від Живчика — ' + my.log[0]));
-};
 
 // світло
 ['1.1','1.2','2.1','2.2','3.1','3.2','4.1','4.2','5.1','5.2','6.1','6.2']
@@ -400,3 +401,5 @@ async function translateText() {
   }
 }
 </script>
+</body>
+</html>

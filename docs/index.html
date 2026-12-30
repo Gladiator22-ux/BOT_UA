@@ -225,5 +225,98 @@ function translateText() {
   if (t) tg.openLink('https://translate.google.com/?sl=auto&tl=en&text=' + encodeURIComponent(t));
 }
 </script>
+  <script>
+const BASE = ['🔴','🔵','🟡','🔔','🍏','🍬'];
+const RARE = ['🦄','👑','🐱','🚀','💎','🍕','🐸','⚽'];
+let my = null, picked = '🔴';
+
+$('tree').onclick = null;
+$('tree').style.cursor = 'default';
+$('tree').innerHTML = `
+<svg viewBox="0 0 300 350" style="width:100%;max-width:340px">
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+    <stop stop-color="#4fbf67"/><stop offset="1" stop-color="#0f5a3a"/>
+  </linearGradient></defs>
+  <ellipse cx="150" cy="332" rx="130" ry="16" fill="#e8f6ff"/>
+  <rect x="132" y="285" width="36" height="45" rx="5" fill="#7a4a24"/>
+  <g class="leaf" fill="url(#g)" stroke="#8fe0a0" stroke-width="2" stroke-linejoin="round">
+    <path d="M150 140 L285 295 Q150 320 15 295Z"/>
+    <path d="M150 85 L255 220 Q150 242 45 220Z"/>
+    <path d="M150 35 L225 140 Q150 158 75 140Z"/>
+  </g>
+  <g fill="none" stroke="#ffd23f" stroke-width="4" stroke-linecap="round" stroke-dasharray="1 14">
+    <path d="M100 125 Q160 150 200 110"/>
+    <path d="M70 205 Q160 240 225 182"/>
+    <path d="M42 280 Q160 320 255 260"/>
+  </g>
+  <text x="150" y="52" font-size="44" text-anchor="middle">⭐</text>
+  <g id="toys" font-size="24" text-anchor="middle"></g>
+</svg>
+<div id="palette" style="display:flex;flex-wrap:wrap;justify-content:center;gap:6px"></div>
+<button id="clear" style="margin-top:8px;font-size:13px">Зняти всі іграшки</button>`;
+
+const svg = $('tree').querySelector('svg');
+
+function render() {
+  $('toys').innerHTML = my.toys.map(([x, y, e], i) =>
+    `<text x="${x}" y="${y}" data-i="${i}">${e}</text>`).join('');
+  $('palette').innerHTML = '';
+  [...BASE, ...my.got].forEach(e => {
+    const b = document.createElement('button');
+    b.textContent = e;
+    b.style.cssText = 'font-size:22px;padding:6px 9px;background:' + (e === picked ? '#c6ea3b' : '#ffffff26');
+    b.onclick = () => { picked = e; render(); };
+    $('palette').append(b);
+  });
+}
+const keep = () => { save('tree', my); render(); };
+
+svg.onclick = ev => {
+  if (!my) return;
+  if (ev.target.dataset.i !== undefined) my.toys.splice(ev.target.dataset.i, 1);
+  else if (ev.target.closest('.leaf')) {
+    if (my.toys.length >= 60) return say('Ялинка вже повна!');
+    const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    my.toys.push([Math.round(p.x), Math.round(p.y + 8), picked]);
+  } else return;
+  buzz(); keep();
+};
+$('clear').onclick = () => { if (my) { my.toys = []; keep(); } };
+
+function burst(icons) {
+  for (let i = 0; i < 45; i++) {
+    const f = document.createElement('span');
+    f.className = 'flake'; f.textContent = rand(icons);
+    f.style.cssText = `left:${Math.random()*100}%;font-size:${16+Math.random()*16}px;animation:fall ${2+Math.random()*3}s linear forwards`;
+    document.body.append(f);
+    setTimeout(() => f.remove(), 5500);
+  }
+}
+
+function wish() {
+  if (!my || !pen) return;
+  const today = new Date().toDateString();
+  if (my.day === today) return $('wish').textContent = '🎁 Новий подарунок буде завтра!';
+  my.day = today;
+  const locked = RARE.filter(e => !my.got.includes(e));
+  const type = rand(locked.length ? ['toy','toy','pencil','snow'] : ['pencil','snow']);
+  if (type === 'toy') {
+    picked = rand(locked); my.got.push(picked);
+    $('wish').textContent = 'Нова іграшка ' + picked + '! Повісь її на ялинку';
+    burst([picked, '✨']);
+  } else if (type === 'pencil') {
+    const n = 3 + Math.floor(Math.random() * 8);
+    pen.size = (pen.size || 0) + n; save('pencil', pen); showPen();
+    $('wish').textContent = '✏️ Твій олівець виріс на ' + n + ' см!';
+    burst(['✏️','🎉']);
+  } else {
+    $('wish').textContent = '❄️ Ти викликав хуртовину!';
+    burst(['❄️','⛄']);
+  }
+  buzz(); keep();
+}
+
+load('tree', v => { my = {toys: [], got: [], ...v}; render(); });
+  </script>
 </body>
 </html>

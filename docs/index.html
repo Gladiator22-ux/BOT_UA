@@ -1,19 +1,229 @@
 <!DOCTYPE html>
+<html lang="uk">
+<head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Живчик 2027</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600;800&family=Nunito:wght@600;800&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;padding:0 14px 100px;color:#f4fbff;font:600 16px Nunito,sans-serif;background:linear-gradient(#071538,#123a5e 60%,#1d5c6b) fixed}
+h1{font:800 26px Unbounded,sans-serif;text-align:center;margin:8px 0 14px}
+.lights{display:flex;justify-content:space-between;padding-top:6px;border-top:2px solid #2f6b4a}
+.lights i{width:11px;height:16px;border-radius:50%;background:var(--c);box-shadow:0 0 12px var(--c);animation:blink 1.6s infinite alternate}
+.lights i:nth-child(3n){--c:#ff4d6d}.lights i:nth-child(3n+1){--c:#ffd23f}.lights i:nth-child(3n+2){--c:#8ee53f}
+.lights i:nth-child(even){animation-delay:.8s}
+@keyframes blink{to{opacity:.3}}
+.flake{position:fixed;top:-20px;pointer-events:none;animation:fall linear infinite;z-index:9}
+@keyframes fall{to{transform:translate(30px,110vh) rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.flake{display:none}.lights i{animation:none}}
+.card{background:#ffffff17;border:1px solid #ffffff2e;border-radius:20px;padding:14px;margin-bottom:12px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+small{display:block;opacity:.75}
+.time{display:flex;gap:8px;text-align:center}
+.time div{flex:1;background:#f4fbff;color:#123a5e;border-radius:14px;padding:10px 0}
+.time b{display:block;font:800 26px Unbounded,sans-serif}
+#tree{text-align:center;font-size:30px;line-height:1.15;cursor:pointer;user-select:none}
+input,button{font:800 16px Nunito,sans-serif;border-radius:12px;padding:11px;border:0}
+input{width:100%;margin-bottom:8px;background:#f4fbff;color:#10243f}
+button{background:#c6ea3b;color:#17350f}
+.wide{width:100%}
+iframe{width:100%;height:60vh;border:0;border-radius:16px;margin-top:10px}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:#06122e;padding:8px 6px calc(8px + env(safe-area-inset-bottom));z-index:10}
+nav button{flex:1;background:none;color:#f4fbff;font-size:12px;padding:6px 0}
+nav button.on{background:#c6ea3b;color:#17350f}
+section{display:none}section.on{display:block}
+</style>
+</head>
+<body>
+<div class="lights" id="lights"></div>
+<h1>🍏 Живчик 🎄</h1>
 
-<input id="link" placeholder="Встав посилання на відео" style="width:100%">
-<button onclick="show()">Дивитись</button>
-<div id="box"></div>
+<section id="s0" class="on">
+  <div class="card"><p id="hello" style="margin-top:0"></p><div class="time" id="timer"></div></div>
+  <div class="card"><div id="tree"></div><small style="text-align:center">Тицяй по ялинці, щоб прикрасити</small></div>
+  <div class="card"><button class="wide" onclick="wish()">🎁 Відкрити подарунок</button><p id="wish" style="text-align:center;margin-bottom:0"></p></div>
+</section>
+
+<section id="s1"><div id="weather" class="card">Завантажую погоду…</div></section>
+
+<section id="s2"><div id="pairs"></div></section>
+
+<section id="s3">
+  <div class="card">
+    <input id="text" placeholder="Що здати?">
+    <input id="when" type="datetime-local">
+    <button class="wide" onclick="addDeadline()">Додати дедлайн</button>
+  </div>
+  <div id="list"></div>
+</section>
+
+<section id="s4">
+  <div class="card row"><div>✏️ Олівець<small id="pencil"></small></div><button onclick="grow()">Крутнути</button></div>
+  <div class="card">
+    <input id="video" placeholder="Посилання YouTube або TikTok">
+    <button class="wide" onclick="play()">▶️ Дивитись</button>
+    <div id="player"></div>
+  </div>
+  <div class="card">
+    <input id="tr" placeholder="Текст для перекладу">
+    <button class="wide" onclick="translateText()">🌐 Перекласти англійською</button>
+  </div>
+</section>
+
+<nav id="nav"></nav>
 
 <script>
-Telegram.WebApp.expand();
-function show() {
-  const m = document.getElementById('link').value.match(/video\/(\d+)/);
-  if (!m) return alert('Треба повне посилання з /video/');
-  document.getElementById('box').innerHTML =
-    '<iframe src="https://www.tiktok.com/player/v1/' + m[1] +
-    '" style="width:100%;height:75vh;border:0" allow="fullscreen"></iframe>';
+const tg = Telegram.WebApp;
+tg.ready(); tg.expand();
+const $ = id => document.getElementById(id);
+const inTg = tg.isVersionAtLeast('6.9');
+const say = t => tg.isVersionAtLeast('6.2') ? tg.showAlert(t) : alert(t);
+const buzz = () => tg.HapticFeedback && tg.isVersionAtLeast('6.1') && tg.HapticFeedback.impactOccurred('light');
+const rand = a => a[Math.floor(Math.random() * a.length)];
+
+function load(key, cb) {
+  if (!inTg) return cb(JSON.parse(localStorage.getItem(key) || '{}'));
+  tg.CloudStorage.getItem(key, (e, v) => e ? say('Дані не завантажились. Відкрий додаток ще раз.') : cb(JSON.parse(v || '{}')));
+}
+function save(key, obj) {
+  const v = JSON.stringify(obj);
+  inTg ? tg.CloudStorage.setItem(key, v) : localStorage.setItem(key, v);
+}
+
+// меню, гірлянда, сніг
+['🎄 Свято','🌤 Погода','💻 Пари','📝 Здачі','✨ Ще'].forEach((name, i) => {
+  const b = document.createElement('button');
+  b.textContent = name; if (!i) b.className = 'on';
+  b.onclick = () => {
+    document.querySelectorAll('section,nav button').forEach(x => x.classList.remove('on'));
+    $('s' + i).classList.add('on'); b.classList.add('on'); buzz(); scrollTo(0, 0);
+  };
+  $('nav').append(b);
+});
+$('lights').innerHTML = '<i></i>'.repeat(16);
+for (let i = 0; i < 28; i++) {
+  const f = document.createElement('span');
+  f.className = 'flake'; f.textContent = '❄';
+  f.style.cssText = `left:${Math.random()*100}%;font-size:${8+Math.random()*12}px;opacity:.6;animation-duration:${6+Math.random()*8}s;animation-delay:-${Math.random()*10}s`;
+  document.body.append(f);
+}
+
+// відлік
+const user = tg.initDataUnsafe.user;
+$('hello').textContent = 'Привіт' + (user ? ', ' + user.first_name : '') + '! До 2027 року лишилось:';
+function tick() {
+  let s = Math.floor((new Date(2027, 0, 1) - Date.now()) / 1000);
+  if (s <= 0) { $('hello').textContent = '🎆 З Новим 2027 роком! 🎆'; $('timer').innerHTML = ''; return; }
+  const parts = [[Math.floor(s/86400),'днів'],[Math.floor(s/3600)%24,'год'],[Math.floor(s/60)%60,'хв'],[s%60,'сек']];
+  $('timer').innerHTML = parts.map(([n, t]) => `<div><b>${n}</b>${t}</div>`).join('');
+}
+tick(); setInterval(tick, 1000);
+
+// ялинка
+const rows = [1,3,5,7,9].map(n => Array(n).fill('🌲'));
+function drawTree() { $('tree').innerHTML = '⭐<br>' + rows.map(r => r.join('')).join('<br>') + '<br>🪵'; }
+$('tree').onclick = () => {
+  const r = rand(rows);
+  r[Math.floor(Math.random() * r.length)] = rand(['🔴','🟡','🔵','🎁','🍏','🔔']);
+  drawTree(); buzz();
+};
+drawTree();
+
+function wish() {
+  $('wish').textContent = rand(['Щоб усі лаби здались з першого разу 💻', 'Коду без багів 🐞',
+    'Світла без відключень 💡', 'Сесії на відмінно 🎓', 'Миру і спокійних ночей 🕊', 'Стипендії, якої вистачає 💸']);
+  buzz();
+}
+
+// погода
+fetch('https://api.open-meteo.com/v1/forecast?latitude=48.92&longitude=24.71&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Europe%2FKyiv&forecast_days=5')
+  .then(r => r.json())
+  .then(({daily: d}) => {
+    $('weather').innerHTML = '<b>Івано-Франківськ</b>' + d.time.map((day, i) =>
+      `<div class="row" style="margin-top:12px"><div>${new Date(day + 'T12:00').toLocaleDateString('uk-UA', {weekday:'long', day:'numeric', month:'long'})}<small>опади ${d.precipitation_probability_max[i]}%</small></div>
+      <b>${Math.round(d.temperature_2m_max[i])}° / ${Math.round(d.temperature_2m_min[i])}°</b></div>`).join('');
+  })
+  .catch(() => $('weather').textContent = 'Погода не завантажилась. Перевір інтернет.');
+
+function card(box, title, sub, buttons) {
+  const c = document.createElement('div'); c.className = 'card row';
+  const t = document.createElement('div'); t.textContent = title;
+  const s = document.createElement('small'); s.textContent = sub; t.append(s); c.append(t);
+  const g = document.createElement('div'); g.style.display = 'flex'; g.style.gap = '6px';
+  buttons.forEach(([name, fn]) => {
+    const b = document.createElement('button'); b.textContent = name; b.onclick = fn; g.append(b);
+  });
+  c.append(g); box.append(c);
+}
+
+// пари: посилання не лежать у коді
+const subjects = ['Українська мова','Дискретна математика','ООП','Теорія ймовірностей','Методи прийняття рішень','Технології розробки ігрових систем'];
+let links = {};
+function editLink(name) {
+  $('pairs').innerHTML = '<div class="card"><p></p><input id="url" placeholder="https://..."><button class="wide" id="ok">Зберегти</button></div>';
+  $('pairs').querySelector('p').textContent = name;
+  $('url').value = links[name] || '';
+  $('ok').onclick = () => {
+    const v = $('url').value.trim();
+    if (v && !v.startsWith('https://')) return say('Посилання має починатися з https://');
+    links[name] = v; save('links', links); showPairs();
+  };
+}
+function showPairs() {
+  $('pairs').innerHTML = '';
+  subjects.forEach(n => card($('pairs'), n, links[n] ? '' : 'ще нема посилання',
+    links[n] ? [['Зайти', () => tg.openLink(links[n])], ['✏️', () => editLink(n)]] : [['Додати', () => editLink(n)]]));
+}
+load('links', v => { links = v; showPairs(); });
+
+// дедлайни
+let items = null;
+function showList() {
+  $('list').innerHTML = '';
+  const all = Object.entries(items).sort((a, b) => a[1].when.localeCompare(b[1].when));
+  if (!all.length) $('list').textContent = 'Дедлайнів нема. Можна святкувати 🥳';
+  all.forEach(([id, x]) => {
+    const h = Math.floor((new Date(x.when) - Date.now()) / 36e5);
+    card($('list'), x.text, h < 0 ? 'прострочено' : `лишилось ${Math.floor(h/24)} дн ${h%24} год`,
+      [['✅', () => { delete items[id]; save('deadlines', items); showList(); }]]);
+  });
+}
+function addDeadline() {
+  const text = $('text').value.trim(), when = $('when').value;
+  if (!items) return;
+  if (!text || !when) return say('Напиши, що здати, і вибери дату.');
+  items[Date.now()] = {text, when}; save('deadlines', items); $('text').value = ''; showList();
+}
+load('deadlines', v => { items = v; showList(); });
+
+// олівець: раз на день
+let pen = null;
+const showPen = () => $('pencil').textContent = (pen.size || 0) + ' см';
+function grow() {
+  if (!pen) return;
+  const today = new Date().toDateString();
+  if (pen.day === today) return say('Сьогодні вже крутив. Приходь завтра!');
+  const d = rand([-5,-4,-3,-2,-1,1,2,3,4,5,6,7,8,9,10]);
+  pen = {size: (pen.size || 0) + d, day: today};
+  save('pencil', pen); showPen(); say((d > 0 ? '+' : '') + d + ' см'); buzz();
+}
+load('pencil', v => { pen = v; showPen(); });
+
+// відео і переклад
+function play() {
+  const v = $('video').value;
+  const yt = v.match(/(?:v=|youtu\.be\/|shorts\/|live\/)([\w-]{11})/);
+  const tt = v.match(/tiktok\.com\/.*video\/(\d+)/);
+  if (!yt && !tt) return say('Встав повне посилання на відео YouTube або TikTok.');
+  const src = yt ? 'https://www.youtube.com/embed/' + yt[1] : 'https://www.tiktok.com/player/v1/' + tt[1];
+  $('player').innerHTML = `<iframe src="${src}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`;
+}
+function translateText() {
+  const t = $('tr').value.trim();
+  if (t) tg.openLink('https://translate.google.com/?sl=auto&tl=en&text=' + encodeURIComponent(t));
 }
 </script>
+</body>
+</html>

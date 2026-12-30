@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Живчик 2027</title>
+<meta http-equiv="Cache-Control" content="no-cache">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600;800&family=Nunito:wght@600;800&display=swap" rel="stylesheet">
 <style>
@@ -29,9 +30,13 @@ input,select{width:100%;margin-bottom:8px;background:#f4fbff;color:#10243f}
 button{background:#c6ea3b;color:#17350f}
 .wide{width:100%}
 iframe{width:100%;height:65vh;border:0;border-radius:16px;margin-top:10px}
-#menu{display:none;position:fixed;left:0;right:0;bottom:0;z-index:20;background:#f4fbff;color:#10243f;border-radius:24px 24px 0 0;padding:14px;text-align:center}
-#toylist{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:10px 0}
-#toylist button{font-size:26px;padding:8px 0;background:#dcecf5}
+#menu{display:none;position:fixed;left:0;right:0;bottom:62px;max-height:55vh;overflow:auto;box-shadow:0 -8px 30px #0008;z-index:20;background:#f4fbff;color:#10243f;border-radius:24px 24px 0 0;padding:14px;text-align:center}
+#toylist{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0}
+#toylist button{font-size:11px;padding:6px 0;background:#dcecf5;color:#10243f}
+#toylist svg{display:block;margin:auto;width:44px;height:44px}
+#gift{font-size:96px;background:none;padding:0;animation:shake 1.4s infinite}
+@keyframes shake{80%{transform:rotate(0)}85%{transform:rotate(-12deg)}90%{transform:rotate(12deg)}}
+video,#player img{width:100%;max-height:70vh;border-radius:16px;margin-top:10px}
 nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:#06122e;padding:8px 6px calc(8px + env(safe-area-inset-bottom));z-index:10}
 nav button{flex:1;background:none;color:#f4fbff;font-size:12px;padding:6px 0}
 nav button.on{background:#c6ea3b;color:#17350f}
@@ -41,6 +46,7 @@ section{display:none}section.on{display:block}
 <body>
 <div class="lights" id="lights"></div>
 <h1>🍏 Живчик 🎄</h1>
+<small style="text-align:center">версія 3</small>
 
 <section id="s0" class="on">
   <div class="card"><p id="hello" style="margin-top:0"></p><div class="time" id="timer"></div></div>
@@ -57,12 +63,17 @@ section{display:none}section.on{display:block}
         <path d="M100 125 Q160 150 200 110"/><path d="M70 205 Q160 240 225 182"/><path d="M42 280 Q160 320 255 260"/>
       </g>
       <text x="150" y="52" font-size="44" text-anchor="middle">⭐</text>
-      <g id="toys" font-size="26" text-anchor="middle"></g>
+      <g id="toys"></g>
     </svg>
     <small>Натисни на ялинку, щоб повісити прикрасу</small>
     <button id="clear">Зняти все</button>
   </div>
-  <div class="card"><button class="wide" onclick="gift()">🎁 Відкрити подарунок</button><p id="wish" style="text-align:center;margin-bottom:0"></p></div>
+  <div class="card" style="text-align:center">
+    <button id="gift" onclick="gift()">🎁</button>
+    <p id="wish">Натисни на подарунок: +67 см щодня</p>
+    <b>Мої подарунки</b><div id="shelf"></div>
+    <button id="share">📣 Похвалитися в чат</button>
+  </div>
 </section>
 
 <section id="s1"><div id="weather" class="card">Завантажую погоду…</div></section>
@@ -78,7 +89,7 @@ section{display:none}section.on{display:block}
 <section id="s4">
   <div class="card row"><div>✏️ Олівець<small id="pencil"></small></div><button onclick="grow()">Крутнути</button></div>
   <div class="card">
-    <input id="video" placeholder="Посилання TikTok або YouTube">
+    <input id="video" placeholder="Посилання на TikTok">
     <button class="wide" onclick="play()">▶️ Дивитись</button>
     <div id="player"></div>
   </div>
@@ -94,9 +105,18 @@ section{display:none}section.on{display:block}
     <p id="result" style="margin-bottom:0"></p>
   </div>
 </section>
+<section id="s5">
+  <div class="card">
+    <select id="obl"><option value="P">Прикарпаттяобленерго</option><option value="L">Львівобленерго</option></select>
+    <select id="group"></select>
+    <button class="wide" id="showLight">💡 Показати графік</button>
+    <p id="light" style="white-space:pre-line"></p>
+    <button class="wide" id="site">Відкрити сайт обленерго</button>
+  </div>
+</section>
 
 <div id="menu">
-  <b>Вибери прикрасу</b>
+  <b>Прикраси</b>
   <div id="toylist"></div>
   <button id="remove">Зняти</button> <button id="close">Закрити</button>
 </div>
@@ -120,7 +140,7 @@ function save(key, obj) {
   inTg ? tg.CloudStorage.setItem(key, v) : localStorage.setItem(key, v);
 }
 
-['🎄 Свято','🌤 Погода','💻 Пари','📝 Здачі','✨ Ще'].forEach((name, i) => {
+['🎄 Свято','🌤 Погода','💻 Пари','📝 Здачі','✨ Ще','💡 Світло'].forEach((name, i) => {
   const b = document.createElement('button');
   b.textContent = name; if (!i) b.className = 'on';
   b.onclick = () => {
@@ -153,23 +173,40 @@ function tick() {
 }
 tick(); setInterval(tick, 1000);
 
-// ялинка
-const BASE = ['🔴','🔵','🟡','🟣','🔔','🍏','🍬','🎀','🎁','❄️'];
-const RARE = ['🦄','👑','🐱','🚀','💎','🍕','🐸','⚽'];
-let my = null, spot = null;
+// ялинка: намальовані прикраси
+const cap = '<rect x="-4" y="-15" width="8" height="5" fill="#d9d9d9"/>';
+const ball = (c, extra='') => cap + `<circle r="11" fill="${c}"/>${extra}<circle cx="-4" cy="-4" r="3" fill="#fff" opacity=".7"/>`;
+const ART = {
+  red: ['Червона куля', ball('#e63946')],
+  blue: ['Синя куля', ball('#2f80ed')],
+  stripe: ['Смугаста', ball('#7b2cbf', '<path d="M-11 0Q0 6 11 0" stroke="#ffd23f" stroke-width="4" fill="none"/>')],
+  bell: ['Дзвіночок', '<path d="M-11 8Q-7 4 -7-3Q-6-12 0-12Q6-12 7-3Q7 4 11 8Z" fill="#ffc300"/><circle cy="11" r="3" fill="#b8860b"/>'],
+  candy: ['Льодяник', '<path d="M4 13V-5Q4-12-2-12Q-8-12-8-5" stroke="#fff" stroke-width="6" fill="none"/><path d="M4 13V-5Q4-12-2-12Q-8-12-8-5" stroke="#e63946" stroke-width="6" stroke-dasharray="4 5" fill="none"/>'],
+  bow: ['Бантик', '<path d="M0 0L-13-8V8ZM0 0L13-8V8ZM0 0L-6 13M0 0L6 13" fill="#ff4d6d" stroke="#ff4d6d" stroke-width="3"/><circle r="4" fill="#c9184a"/>'],
+  flake: ['Сніжинка', '<path d="M0-13V13M-11-6L11 6M-11 6L11-6" stroke="#e8fbff" stroke-width="3" stroke-linecap="round"/>'],
+  cookie: ['Пряник', '<g fill="#b5732f" stroke="#b5732f" stroke-width="6" stroke-linecap="round"><circle cy="-8" r="3"/><path d="M-9-1H9M0-3V5L-6 12M0 5L6 12"/></g><path d="M-2-9h1M2-9h1M0 0h1M0 4h1" stroke="#fff" stroke-width="2"/>'],
+  gold: ['Золота', ball('#ffb703', '<path d="M0-7L2-2H7L3 1L5 7L0 3L-5 7L-3 1L-7-2H-2Z" fill="#fff"/>'), 1],
+  disco: ['Диско-куля', ball('#adb5bd', '<path d="M-10-4H10M-10 4H10M-4-10V10M4-10V10" stroke="#495057"/>'), 1],
+  angel: ['Янгол', '<ellipse cx="-8" cy="0" rx="7" ry="4" fill="#fff"/><ellipse cx="8" cy="0" rx="7" ry="4" fill="#fff"/><path d="M0-4L-8 13H8Z" fill="#ffd6e0"/><circle cy="-6" r="5" fill="#ffe0bd"/><ellipse cy="-13" rx="6" ry="2" fill="none" stroke="#ffd23f" stroke-width="2"/>', 1]
+};
+let my = null, spot = null, pen = null;
 const svg = $('tree');
-const drawTree = () => $('toys').innerHTML = my.toys.map(([x, y, e], i) => `<text x="${x}" y="${y}" data-i="${i}">${e}</text>`).join('');
+const art = k => (ART[k] || ART.red)[1];
+const drawTree = () => $('toys').innerHTML = my.toys.map(([x, y, k], i) =>
+  `<g transform="translate(${x} ${y})" data-i="${i}"><circle r="15" fill="transparent"/>${art(k)}</g>`).join('');
 const keep = () => { save('tree', my); drawTree(); };
 const closeMenu = () => $('menu').style.display = 'none';
 function openMenu() {
   $('toylist').innerHTML = '';
-  [...BASE, ...my.got].forEach(e => {
+  Object.entries(ART).forEach(([k, [name, shape, rare]]) => {
+    const locked = rare && !my.got.includes(k);
     const b = document.createElement('button');
-    b.textContent = e;
+    b.innerHTML = `<svg viewBox="-17 -17 34 34">${shape}</svg>${locked ? '🔒 ' : ''}${name}`;
     b.onclick = () => {
-      if (spot.i !== undefined) my.toys[spot.i][2] = e;
-      else if (my.toys.length < 60) my.toys.push([spot.x, spot.y, e]);
-      else say('Ялинка вже повна!');
+      if (locked) return say('Ця прикраса випадає з подарунка.');
+      if (spot.i !== undefined) my.toys[spot.i][2] = k;
+      else if (my.toys.length < 60) my.toys.push([spot.x, spot.y, k]);
+      else return say('Ялинка вже повна!');
       keep(); closeMenu(); buzz();
     };
     $('toylist').append(b);
@@ -179,37 +216,73 @@ function openMenu() {
 }
 svg.onclick = ev => {
   if (!my) return;
-  const i = ev.target.dataset.i;
-  if (i !== undefined) spot = {i: +i};
+  const toy = ev.target.closest('[data-i]');
+  if (toy) spot = {i: +toy.dataset.i};
   else if (ev.target.closest('.leaf')) {
     const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(svg.getScreenCTM().inverse());
-    spot = {x: Math.round(p.x), y: Math.round(p.y + 9)};
+    spot = {x: Math.round(p.x), y: Math.round(p.y)};
   } else return;
   openMenu();
 };
 $('remove').onclick = () => { my.toys.splice(spot.i, 1); keep(); closeMenu(); };
 $('close').onclick = closeMenu;
 $('clear').onclick = () => { if (my) { my.toys = []; keep(); } };
-load('tree', v => { my = {toys: [], got: [], ...v}; drawTree(); });
+const showShelf = () => {
+  $('shelf').innerHTML = my.log.map(t => `<small>${t}</small>`).join('') || '<small>Ще порожньо</small>';
+};
+load('tree', v => {
+  my = {toys: [], got: [], log: [], ...v};
+  my.toys = my.toys.filter(t => ART[t[2]]);
+  drawTree(); showShelf();
+});
 
 function gift() {
   if (!my || !pen) return;
   const today = new Date().toDateString();
-  if (my.day === today) return $('wish').textContent = '🎁 Новий подарунок буде завтра!';
+  if (my.day === today) return $('wish').textContent = 'Наступний подарунок завтра!';
   my.day = today;
-  const locked = RARE.filter(e => !my.got.includes(e));
-  if (locked.length && Math.random() < .6) {
-    const e = rand(locked); my.got.push(e);
-    $('wish').textContent = 'Нова прикраса ' + e + '! Вона вже в меню ялинки';
-    snow([e, '✨'], 40, true);
-  } else {
-    const n = 3 + Math.floor(Math.random() * 8);
-    pen.size = (pen.size || 0) + n; save('pencil', pen); showPen();
-    $('wish').textContent = '✏️ Твій олівець виріс на ' + n + ' см!';
-    snow(['✏️','🎉'], 40, true);
-  }
-  keep(); buzz();
+  pen.size = (pen.size || 0) + 67; save('pencil', pen); showPen();
+  const locked = Object.keys(ART).filter(k => ART[k][2] && !my.got.includes(k));
+  let prize = '+67 см';
+  if (locked.length) { const k = rand(locked); my.got.push(k); prize += ' і прикраса «' + ART[k][0] + '»'; }
+  my.log = [new Date().toLocaleDateString('uk-UA') + ': ' + prize, ...my.log].slice(0, 20);
+  $('wish').textContent = '🎉 ' + prize + '!';
+  $('gift').textContent = '🎊';
+  snow(['🎉','✨','6️⃣','7️⃣'], 50, true);
+  keep(); showShelf(); buzz();
 }
+$('share').onclick = () => {
+  if (!my || !my.log.length) return say('Спочатку відкрий подарунок.');
+  tg.openTelegramLink('https://t.me/share/url?url=' + encodeURIComponent(location.href.split('#')[0]) +
+    '&text=' + encodeURIComponent('Мій подарунок від Живчика — ' + my.log[0]));
+};
+
+// світло
+['1.1','1.2','2.1','2.2','3.1','3.2','4.1','4.2','5.1','5.2','6.1','6.2']
+  .forEach(g => $('group').add(new Option('Група ' + g, g)));
+$('site').onclick = () => tg.openLink($('obl').value === 'P' ? 'https://svitlo.oe.if.ua/' : 'https://poweron.loe.lviv.ua/');
+$('showLight').onclick = async () => {
+  const g = $('group').value, out = $('light');
+  out.textContent = 'Завантажую…';
+  try {
+    if ($('obl').value === 'P') {
+      const data = await (await fetch('https://be-svitlo.oe.if.ua/schedule-by-queue?queue=' + g)).json();
+      out.textContent = [].concat(data).map(day => {
+        const hours = Object.values(day.queues || {}).flat().map(x => '🔴 ' + x.shutdownHours);
+        return '📅 ' + day.eventDate + '\n' + (hours.join('\n') || '🟢 без відключень');
+      }).join('\n\n') || '🟢 Графіка нема';
+    } else {
+      const raw = await (await fetch('https://api.loe.lviv.ua/api/menus?page=1&type=photo-grafic')).text();
+      const text = raw.replace(/\\u003C/gi, '<').replace(/\\u003E/gi, '>').replace(/<[^>]*>/g, '\n');
+      const found = text.match(new RegExp('Група ' + g.replace('.', '\\.') + '[^\\n]*', 'g'));
+      if (!found) throw 0;
+      const date = (text.match(/на (\d\d\.\d\d\.\d{4})/) || [])[1];
+      out.textContent = (date ? '📅 ' + date + '\n' : '') + found[0];
+    }
+  } catch (e) {
+    out.textContent = 'Сайт не віддав графік у додаток. Натисни кнопку нижче.';
+  }
+};
 
 // погода
 fetch('https://api.open-meteo.com/v1/forecast?latitude=48.92&longitude=24.71&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Europe%2FKyiv&forecast_days=5')
@@ -273,7 +346,6 @@ function addDeadline() {
 load('deadlines', v => { items = v; showList(); });
 
 // олівець
-let pen = null;
 const showPen = () => $('pencil').textContent = (pen.size || 0) + ' см';
 function grow() {
   if (!pen) return;
@@ -285,27 +357,27 @@ function grow() {
 }
 load('pencil', v => { pen = v; showPen(); });
 
-// відео: TikTok (повне або коротке посилання) і YouTube
-function show(src) {
-  $('player').innerHTML = `<iframe src="${src}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen></iframe>`;
-}
+// TikTok
 async function play() {
-  const v = $('video').value.trim();
-  const yt = v.match(/(?:v=|youtu\.be\/|shorts\/|live\/)([\w-]{11})/);
-  if (yt) return show('https://www.youtube.com/embed/' + yt[1]);
-  if (!v.includes('tiktok.com')) return say('Встав посилання на TikTok або YouTube.');
-  let id = (v.match(/video\/(\d+)/) || [])[1];
-  if (!id) {
-    $('player').textContent = 'Шукаю відео…';
-    try {
-      const r = await (await fetch('https://www.tikwm.com/api/?url=' + encodeURIComponent(v))).json();
-      id = r.data.id;
-    } catch (e) {
-      $('player').textContent = 'Не вийшло. Відкрий посилання в браузері й скопіюй повне, з /video/.';
-      return;
-    }
-  }
-  show('https://www.tiktok.com/player/v1/' + encodeURIComponent(id));
+  const v = ($('video').value.match(/https?:\/\/\S*tiktok\.com\S*/) || [])[0];
+  if (!v) return say('Встав посилання на TikTok.');
+  const box = $('player');
+  const id = (v.match(/video\/(\d+)/) || [])[1];
+  const embed = () => box.innerHTML = id
+    ? `<iframe src="https://www.tiktok.com/embed/v2/${id}" allow="autoplay; fullscreen" allowfullscreen></iframe>`
+    : 'Не вдалося завантажити. Встав повне посилання з /video/.';
+  box.textContent = 'Завантажую…';
+  try {
+    const d = (await (await fetch('https://www.tikwm.com/api/?url=' + encodeURIComponent(v))).json()).data;
+    const full = u => new URL(u, 'https://www.tikwm.com').href;
+    box.innerHTML = '';
+    if (d.images) return d.images.forEach(u => { const i = document.createElement('img'); i.src = full(u); box.append(i); });
+    const el = document.createElement('video');
+    el.controls = el.playsInline = true;
+    el.onerror = embed;
+    el.src = full(d.play);
+    box.append(el);
+  } catch (e) { embed(); }
 }
 
 // переклад прямо в додатку
@@ -323,4 +395,3 @@ async function translateText() {
 }
 </script>
 </body>
-</html>
